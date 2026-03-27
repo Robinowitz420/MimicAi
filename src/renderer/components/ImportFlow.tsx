@@ -23,19 +23,40 @@ export default function ImportFlow({ onImported }: Props) {
   const [learnBusy, setLearnBusy] = useState(false)
   const [learnProgress, setLearnProgress] = useState<RedditImportProgress | null>(null)
   const [learnLog, setLearnLog] = useState<string[]>([])
-  const [error, setError] = useState<string | null>(null)
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const [_error, setError] = useState<string | null>(null)
   const [hasDataset, setHasDataset] = useState(false)
   const [hasVoiceProfile, setHasVoiceProfile] = useState(false)
-  const [showImportTools, setShowImportTools] = useState(false)
-  const [gmailFilePath, setGmailFilePath] = useState<string | null>(null)
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const [_showImportTools, setShowImportTools] = useState(false)
   const [socialCsvFilePath, setSocialCsvFilePath] = useState<string | null>(null)
   const [takeoutFolderPath, setTakeoutFolderPath] = useState<string | null>(null)
-  const [igMessagesFolderPath, setIgMessagesFolderPath] = useState<string | null>(null)
-  const [igCommentsFolderPath, setIgCommentsFolderPath] = useState<string | null>(null)
+  const [igFolderPath, setIgFolderPath] = useState<string | null>(null)
   const [llmChatFolderPath, setLlmChatFolderPath] = useState<string | null>(null)
-  const [portalBusy, setPortalBusy] = useState<null | 'gmail' | 'social_csv' | 'takeout_all' | 'ig_messages' | 'ig_comments' | 'llm_chat'>(null)
+  const [discordFolderPath, setDiscordFolderPath] = useState<string | null>(null)
+  const [tiktokFolderPath, setTiktokFolderPath] = useState<string | null>(null)
+  const [twitterFolderPath, setTwitterFolderPath] = useState<string | null>(null)
+  const [telegramFilePath, setTelegramFilePath] = useState<string | null>(null)
+  const [whatsAppFilePath, setWhatsAppFilePath] = useState<string | null>(null)
+  const [whatsAppJsonPath, setWhatsAppJsonPath] = useState<string | null>(null)
+  const [facebookFolderPath, setFacebookFolderPath] = useState<string | null>(null)
+  const [showAdvancedCsv, setShowAdvancedCsv] = useState(false)
+  const [portalBusy, setPortalBusy] = useState<
+    | null
+    | 'social_csv'
+    | 'takeout_all'
+    | 'instagram'
+    | 'llm_chat'
+    | 'discord'
+    | 'tiktok'
+    | 'twitter'
+    | 'telegram'
+    | 'whatsapp'
+    | 'whatsapp_json'
+    | 'facebook'
+  >(null)
   const [sourceCounts, setSourceCounts] = useState<Record<string, number>>({})
-  const [guide, setGuide] = useState<'reddit' | 'gmail' | 'social' | 'takeout' | 'sms'>('gmail')
+  const [guide, setGuide] = useState<'reddit' | 'social' | 'takeout' | 'sms'>('takeout')
   const [socialHeaders, setSocialHeaders] = useState<string[]>([])
   const [socialSampleRows, setSocialSampleRows] = useState<Array<Record<string, string>>>([])
   const [socialMapping, setSocialMapping] = useState<SocialCsvMapping>({
@@ -137,7 +158,8 @@ export default function ImportFlow({ onImported }: Props) {
     }
   }
 
-  const progressText = useMemo(() => {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const _progressText = useMemo(() => {
     if (!progress) return null
     const msg = progress.message ? ` — ${progress.message}` : ''
     return `${formatPercent(progress.percent)}${msg}`
@@ -237,12 +259,6 @@ export default function ImportFlow({ onImported }: Props) {
     } finally {
       setBusy(false)
     }
-  }
-
-  async function chooseGmailFile() {
-    setError(null)
-    const selected = await window.digitalTwin.selectGmailExportFile()
-    setGmailFilePath(selected)
   }
 
   async function chooseSocialCsvFile() {
@@ -379,20 +395,6 @@ export default function ImportFlow({ onImported }: Props) {
     }
   }
 
-  async function runGmailImport() {
-    if (!gmailFilePath) return
-    setPortalBusy('gmail')
-    setError(null)
-    try {
-      await window.digitalTwin.importGmailExportFromFile(gmailFilePath)
-      await refreshSourceCounts()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Gmail import failed')
-    } finally {
-      setPortalBusy(null)
-    }
-  }
-
   async function runSocialCsvImport() {
     if (!socialCsvFilePath) return
     if (!socialMapping.textColumn) {
@@ -431,41 +433,21 @@ export default function ImportFlow({ onImported }: Props) {
     }
   }
 
-  async function chooseIgMessagesFolder() {
+  async function chooseIgFolder() {
     setError(null)
-    const selected = await window.digitalTwin.selectInstagramMessagesFolder()
-    setIgMessagesFolderPath(selected)
+    const selected = await window.digitalTwin.selectInstagramFolder()
+    setIgFolderPath(selected)
   }
 
-  async function chooseIgCommentsFolder() {
-    setError(null)
-    const selected = await window.digitalTwin.selectInstagramCommentsFolder()
-    setIgCommentsFolderPath(selected)
-  }
-
-  async function runIgMessagesImport() {
-    if (!igMessagesFolderPath) return
-    setPortalBusy('ig_messages')
+  async function runIgImport() {
+    if (!igFolderPath) return
+    setPortalBusy('instagram')
     setError(null)
     try {
-      await window.digitalTwin.importInstagramMessagesFromFolder(igMessagesFolderPath)
+      await window.digitalTwin.importInstagramAllFromFolder(igFolderPath)
       await refreshSourceCounts()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Instagram messages import failed')
-    } finally {
-      setPortalBusy(null)
-    }
-  }
-
-  async function runIgCommentsImport() {
-    if (!igCommentsFolderPath) return
-    setPortalBusy('ig_comments')
-    setError(null)
-    try {
-      await window.digitalTwin.importInstagramCommentsFromFolder(igCommentsFolderPath)
-      await refreshSourceCounts()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Instagram comments import failed')
+      setError(e instanceof Error ? e.message : 'Instagram import failed')
     } finally {
       setPortalBusy(null)
     }
@@ -486,6 +468,146 @@ export default function ImportFlow({ onImported }: Props) {
       await refreshSourceCounts()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'LLM chat import failed')
+    } finally {
+      setPortalBusy(null)
+    }
+  }
+
+  async function chooseDiscordFolder() {
+    setError(null)
+    const selected = await window.digitalTwin.selectDiscordFolder()
+    setDiscordFolderPath(selected)
+  }
+
+  async function runDiscordImport() {
+    if (!discordFolderPath) return
+    setPortalBusy('discord')
+    setError(null)
+    try {
+      await window.digitalTwin.importDiscordFolder(discordFolderPath)
+      await refreshSourceCounts()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Discord import failed')
+    } finally {
+      setPortalBusy(null)
+    }
+  }
+
+  async function chooseTikTokFolder() {
+    setError(null)
+    const selected = await window.digitalTwin.selectTikTokFolder()
+    setTiktokFolderPath(selected)
+  }
+
+  async function runTikTokImport() {
+    if (!tiktokFolderPath) return
+    setPortalBusy('tiktok')
+    setError(null)
+    try {
+      await window.digitalTwin.importTikTokFolder(tiktokFolderPath)
+      await refreshSourceCounts()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'TikTok import failed')
+    } finally {
+      setPortalBusy(null)
+    }
+  }
+
+  async function chooseTwitterFolder() {
+    setError(null)
+    const selected = await window.digitalTwin.selectTwitterFolder()
+    setTwitterFolderPath(selected)
+  }
+
+  async function runTwitterImport() {
+    if (!twitterFolderPath) return
+    setPortalBusy('twitter')
+    setError(null)
+    try {
+      await window.digitalTwin.importTwitterFolder(twitterFolderPath)
+      await refreshSourceCounts()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Twitter/X import failed')
+    } finally {
+      setPortalBusy(null)
+    }
+  }
+
+  async function chooseTelegramFile() {
+    setError(null)
+    const selected = await window.digitalTwin.selectTelegramFile()
+    setTelegramFilePath(selected)
+  }
+
+  async function runTelegramImport() {
+    if (!telegramFilePath) return
+    setPortalBusy('telegram')
+    setError(null)
+    try {
+      await window.digitalTwin.importTelegramFile(telegramFilePath)
+      await refreshSourceCounts()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Telegram import failed')
+    } finally {
+      setPortalBusy(null)
+    }
+  }
+
+  async function chooseWhatsAppFile() {
+    setError(null)
+    const selected = await window.digitalTwin.selectWhatsAppFile()
+    setWhatsAppFilePath(selected)
+  }
+
+  async function chooseWhatsAppJson() {
+    setError(null)
+    const selected = await window.digitalTwin.selectWhatsAppFile()
+    setWhatsAppJsonPath(selected)
+  }
+
+  async function runWhatsAppImport() {
+    if (!whatsAppFilePath) return
+    setPortalBusy('whatsapp')
+    setError(null)
+    try {
+      await window.digitalTwin.importWhatsAppFile(whatsAppFilePath)
+      await refreshSourceCounts()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'WhatsApp import failed')
+    } finally {
+      setPortalBusy(null)
+    }
+  }
+
+  async function runWhatsAppJsonImport() {
+    if (!whatsAppJsonPath) return
+    setPortalBusy('whatsapp')
+    setError(null)
+    try {
+      await window.digitalTwin.importWhatsAppJson(whatsAppJsonPath)
+      await refreshSourceCounts()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'WhatsApp JSON import failed')
+    } finally {
+      setPortalBusy(null)
+    }
+  }
+
+  async function chooseFacebookFolder() {
+    setError(null)
+    const selected = await window.digitalTwin.selectFacebookFolder()
+    setFacebookFolderPath(selected)
+  }
+
+  async function runFacebookImport() {
+    if (!facebookFolderPath) return
+    setPortalBusy('facebook')
+    setError(null)
+    try {
+      await window.digitalTwin.importFacebookFolder(facebookFolderPath)
+      await refreshSourceCounts()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Facebook import failed')
     } finally {
       setPortalBusy(null)
     }
@@ -746,12 +868,6 @@ export default function ImportFlow({ onImported }: Props) {
               Reddit
             </button>
             <button
-              className={`rounded-lg px-2 py-1 text-xs transition-colors ${guide === 'gmail' ? 'bg-indigo-500/90 text-white' : 'bg-white/10 text-white/80 hover:bg-white/15'}`}
-              onClick={() => setGuide('gmail')}
-            >
-              Gmail
-            </button>
-            <button
               className={`rounded-lg px-2 py-1 text-xs transition-colors ${guide === 'social' ? 'bg-indigo-500/90 text-white' : 'bg-white/10 text-white/80 hover:bg-white/15'}`}
               onClick={() => setGuide('social')}
             >
@@ -780,16 +896,6 @@ export default function ImportFlow({ onImported }: Props) {
                 <div>4. Select the unzipped export folder.</div>
                 <div>5. Click <span className="text-white">Import</span>.</div>
                 <div>6. Click <span className="text-white">Build a copy of me</span> after import finishes.</div>
-              </div>
-            )}
-            {guide === 'gmail' && (
-              <div className="space-y-1">
-                <div>1. Go to <span className="text-white">takeout.google.com</span>.</div>
-                <div>2. Deselect all, enable only <span className="text-white">Mail</span>.</div>
-                <div>3. Create and download export, then unzip locally.</div>
-                <div>4. In Data Portals, click <span className="text-white">Choose Gmail JSON</span>.</div>
-                <div>5. Pick the Gmail JSON file, then click <span className="text-white">Import Gmail</span>.</div>
-                <div>6. Confirm imported record count increased.</div>
               </div>
             )}
             {guide === 'social' && (
@@ -831,6 +937,7 @@ export default function ImportFlow({ onImported }: Props) {
             {/* Reddit Export */}
             <div className="rounded-lg border border-white/10 bg-black/30 p-3">
               <div className="flex items-center gap-2">
+                <img src="./images/redditlogo.jpg" alt="" className="h-6 w-6 rounded object-cover" />
                 <div className="text-sm text-white">Reddit Export</div>
                 {hasDataset && (
                   <span className="text-emerald-400 text-sm">✓</span>
@@ -862,128 +969,17 @@ export default function ImportFlow({ onImported }: Props) {
 
             <div className="rounded-lg border border-white/10 bg-black/30 p-3">
               <div className="flex items-center gap-2">
-                <div className="text-sm text-white">Gmail (JSON)</div>
-                {(sourceCounts.gmail ?? 0) > 0 && (
-                  <span className="text-emerald-400 text-sm">✓</span>
-                )}
-              </div>
-              <div className="mt-1 text-xs text-white/50">Imported records: {sourceCounts.gmail ?? 0}</div>
-              <div className="mt-3 flex flex-col gap-2">
-                <button
-                  className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white hover:bg-white/15 transition-colors"
-                  onClick={chooseGmailFile}
-                  disabled={portalBusy != null}
-                >
-                  Choose Gmail JSON
-                </button>
-                <button
-                  className="rounded-lg bg-blue-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-blue-500 transition-colors disabled:opacity-50"
-                  onClick={runGmailImport}
-                  disabled={!gmailFilePath || portalBusy != null}
-                >
-                  {portalBusy === 'gmail' ? 'Importing…' : 'Import Gmail'}
-                </button>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-white/10 bg-black/30 p-3">
-              <div className="flex items-center gap-2">
-                <div className="text-sm text-white">Social CSV</div>
-                {(sourceCounts.social_csv ?? 0) > 0 && (
-                  <span className="text-emerald-400 text-sm">✓</span>
-                )}
-              </div>
-              <div className="mt-1 text-xs text-white/50">Imported records: {sourceCounts.social_csv ?? 0}</div>
-              <div className="mt-3 flex flex-col gap-2">
-                <button
-                  className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white hover:bg-white/15 transition-colors"
-                  onClick={chooseSocialCsvFile}
-                  disabled={portalBusy != null}
-                >
-                  Choose CSV
-                </button>
-                <button
-                  className="rounded-lg bg-blue-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-blue-500 transition-colors disabled:opacity-50"
-                  onClick={runSocialCsvImport}
-                  disabled={!socialCsvFilePath || portalBusy != null || !socialMapping.textColumn}
-                >
-                  {portalBusy === 'social_csv' ? 'Importing…' : 'Import Social CSV'}
-                </button>
-              </div>
-              {socialHeaders.length > 0 && (
-                <div className="mt-3 rounded border border-white/10 bg-black/20 p-2">
-                  <div className="text-xs text-white/60">CSV Column Mapper</div>
-                  <div className="mt-2 grid gap-2">
-                    {[
-                      ['textColumn', 'Text/Content (Required)'],
-                      ['dateColumn', 'Date/Time'],
-                      ['authorColumn', 'Author/Sender'],
-                      ['recipientColumn', 'Recipient/Target'],
-                      ['channelColumn', 'Channel/Platform'],
-                      ['idColumn', 'External ID'],
-                    ].map(([key, label]) => (
-                      <label key={key} className="grid grid-cols-[150px_1fr] items-center gap-2 text-xs text-white/70">
-                        <span>{label}</span>
-                        <select
-                          className="rounded border border-white/10 bg-black/40 px-2 py-1 text-xs text-white"
-                          value={(socialMapping as Record<string, string | undefined>)[key] ?? ''}
-                          onChange={(e) =>
-                            setSocialMapping((prev) => ({
-                              ...prev,
-                              [key]: e.target.value || undefined,
-                              ...(key === 'textColumn' && !e.target.value ? { textColumn: '' } : {}),
-                            }))
-                          }
-                        >
-                          <option value="">(none)</option>
-                          {socialHeaders.map((h) => (
-                            <option key={h} value={h}>
-                              {h}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    ))}
-                  </div>
-                  {socialSampleRows.length > 0 && (
-                    <div className="mt-3 overflow-auto rounded border border-white/10">
-                      <table className="min-w-full text-[11px]">
-                        <thead className="bg-white/5 text-white/60">
-                          <tr>
-                            {socialHeaders.slice(0, 6).map((h) => (
-                              <th key={h} className="px-2 py-1 text-left font-medium">
-                                {h}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {socialSampleRows.map((row, idx) => (
-                            <tr key={idx} className="border-t border-white/10 text-white/70">
-                              {socialHeaders.slice(0, 6).map((h) => (
-                                <td key={h} className="max-w-[180px] truncate px-2 py-1">
-                                  {row[h] ?? ''}
-                                </td>
-                              ))}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-lg border border-white/10 bg-black/30 p-3">
-              <div className="flex items-center gap-2">
+                <img src="./images/Google.jpg" alt="" className="h-6 w-6 rounded object-cover" />
                 <div className="text-sm text-white">Google Takeout (All-in-one)</div>
-                {((sourceCounts.chrome ?? 0) + (sourceCounts.discover ?? 0) + (sourceCounts.google_voice ?? 0) + (sourceCounts.youtube ?? 0)) > 0 && (
+                {((sourceCounts.gmail ?? 0) + (sourceCounts.chrome ?? 0) + (sourceCounts.discover ?? 0) + (sourceCounts.google_voice ?? 0) + (sourceCounts.youtube ?? 0) + (sourceCounts.sms ?? 0)) > 0 && (
                   <span className="text-emerald-400 text-sm">✓</span>
                 )}
               </div>
               <div className="mt-1 text-xs text-white/50">
-                Imported records: Gmail {sourceCounts.gmail ?? 0} · Chrome {sourceCounts.chrome ?? 0} · Discover {sourceCounts.discover ?? 0} · Voice {sourceCounts.google_voice ?? 0} · YouTube {sourceCounts.youtube ?? 0}
+                Gmail · Chrome · Discover · Voice · YouTube
+              </div>
+              <div className="mt-1 text-xs text-white/40">
+                Select your Google Takeout folder
               </div>
               <div className="mt-3 flex flex-col gap-2">
                 <button
@@ -998,14 +994,15 @@ export default function ImportFlow({ onImported }: Props) {
                   onClick={runTakeoutImport}
                   disabled={!takeoutFolderPath || portalBusy != null}
                 >
-                  {portalBusy === 'takeout_all' ? 'Importing…' : 'Import Takeout (All)'}
+                  {portalBusy === 'takeout_all' ? 'Importing…' : 'Import Takeout'}
                 </button>
               </div>
             </div>
 
             <div className="rounded-lg border border-white/10 bg-black/30 p-3">
               <div className="flex items-center gap-2">
-                <div className="text-sm text-white">Instagram Messages</div>
+                <img src="./images/instagram.jpg" alt="" className="h-6 w-6 rounded object-cover" />
+                <div className="text-sm text-white">Instagram (Messages + Comments)</div>
                 {(sourceCounts.instagram ?? 0) > 0 && (
                   <span className="text-emerald-400 text-sm">✓</span>
                 )}
@@ -1014,59 +1011,230 @@ export default function ImportFlow({ onImported }: Props) {
                 Imported records: {sourceCounts.instagram ?? 0}
               </div>
               <div className="mt-1 text-xs text-white/40">
-                Folder: your_instagram_activity/messages/inbox
+                Select your_instagram_activity folder
               </div>
               <div className="mt-3 flex flex-col gap-2">
                 <button
                   className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white hover:bg-white/15 transition-colors"
-                  onClick={chooseIgMessagesFolder}
+                  onClick={chooseIgFolder}
                   disabled={portalBusy != null}
                 >
-                  Choose Messages folder
+                  Choose Instagram folder
                 </button>
                 <button
                   className="rounded-lg bg-pink-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-pink-500 transition-colors disabled:opacity-50"
-                  onClick={runIgMessagesImport}
-                  disabled={!igMessagesFolderPath || portalBusy != null}
+                  onClick={runIgImport}
+                  disabled={!igFolderPath || portalBusy != null}
                 >
-                  {portalBusy === 'ig_messages' ? 'Importing…' : 'Import Instagram Messages'}
+                  {portalBusy === 'instagram' ? 'Importing…' : 'Import Instagram'}
                 </button>
               </div>
             </div>
 
             <div className="rounded-lg border border-white/10 bg-black/30 p-3">
               <div className="flex items-center gap-2">
-                <div className="text-sm text-white">Instagram Comments</div>
-                {(sourceCounts.instagram ?? 0) > 0 && (
+                <img src="./images/Diskcord.jpg" alt="" className="h-6 w-6 rounded object-cover" />
+                <div className="text-sm text-white">Discord (Official Export)</div>
+                {(sourceCounts.discord ?? 0) > 0 && (
                   <span className="text-emerald-400 text-sm">✓</span>
                 )}
               </div>
               <div className="mt-1 text-xs text-white/50">
-                Imported records: {sourceCounts.instagram ?? 0}
+                Imported records: {sourceCounts.discord ?? 0}
               </div>
               <div className="mt-1 text-xs text-white/40">
-                Folder: your_instagram_activity/comments
+                Unzip Discord "Request all my data" export
               </div>
               <div className="mt-3 flex flex-col gap-2">
                 <button
                   className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white hover:bg-white/15 transition-colors"
-                  onClick={chooseIgCommentsFolder}
+                  onClick={chooseDiscordFolder}
                   disabled={portalBusy != null}
                 >
-                  Choose Comments folder
+                  Choose Discord folder
                 </button>
                 <button
-                  className="rounded-lg bg-pink-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-pink-500 transition-colors disabled:opacity-50"
-                  onClick={runIgCommentsImport}
-                  disabled={!igCommentsFolderPath || portalBusy != null}
+                  className="rounded-lg bg-sky-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-sky-500 transition-colors disabled:opacity-50"
+                  onClick={runDiscordImport}
+                  disabled={!discordFolderPath || portalBusy != null}
                 >
-                  {portalBusy === 'ig_comments' ? 'Importing…' : 'Import Instagram Comments'}
+                  {portalBusy === 'discord' ? 'Importing…' : 'Import Discord'}
                 </button>
               </div>
             </div>
 
             <div className="rounded-lg border border-white/10 bg-black/30 p-3">
               <div className="flex items-center gap-2">
+                <img src="./images/TikTOk.jpg" alt="" className="h-6 w-6 rounded object-cover" />
+                <div className="text-sm text-white">TikTok (Official Export)</div>
+                {(sourceCounts.tiktok ?? 0) > 0 && (
+                  <span className="text-emerald-400 text-sm">✓</span>
+                )}
+              </div>
+              <div className="mt-1 text-xs text-white/50">Imported records: {sourceCounts.tiktok ?? 0}</div>
+              <div className="mt-1 text-xs text-white/40">Unzip TikTok export, then select the folder</div>
+              <div className="mt-3 flex flex-col gap-2">
+                <button
+                  className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white hover:bg-white/15 transition-colors"
+                  onClick={chooseTikTokFolder}
+                  disabled={portalBusy != null}
+                >
+                  Choose TikTok folder
+                </button>
+                <button
+                  className="rounded-lg bg-sky-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-sky-500 transition-colors disabled:opacity-50"
+                  onClick={runTikTokImport}
+                  disabled={!tiktokFolderPath || portalBusy != null}
+                >
+                  {portalBusy === 'tiktok' ? 'Importing…' : 'Import TikTok'}
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+              <div className="flex items-center gap-2">
+                <img src="./images/Twitter_X.jpg" alt="" className="h-6 w-6 rounded object-cover" />
+                <div className="text-sm text-white">Twitter/X (Archive)</div>
+                {(sourceCounts.twitter ?? 0) > 0 && (
+                  <span className="text-emerald-400 text-sm">✓</span>
+                )}
+              </div>
+              <div className="mt-1 text-xs text-white/50">Imported records: {sourceCounts.twitter ?? 0}</div>
+              <div className="mt-1 text-xs text-white/40">Unzip X archive, then select the folder</div>
+              <div className="mt-3 flex flex-col gap-2">
+                <button
+                  className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white hover:bg-white/15 transition-colors"
+                  onClick={chooseTwitterFolder}
+                  disabled={portalBusy != null}
+                >
+                  Choose Twitter/X folder
+                </button>
+                <button
+                  className="rounded-lg bg-sky-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-sky-500 transition-colors disabled:opacity-50"
+                  onClick={runTwitterImport}
+                  disabled={!twitterFolderPath || portalBusy != null}
+                >
+                  {portalBusy === 'twitter' ? 'Importing…' : 'Import Twitter/X'}
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+              <div className="flex items-center gap-2">
+                <img src="./images/Telegram.jpg" alt="" className="h-6 w-6 rounded object-cover" />
+                <div className="text-sm text-white">Telegram (JSON Export)</div>
+                {(sourceCounts.telegram ?? 0) > 0 && (
+                  <span className="text-emerald-400 text-sm">✓</span>
+                )}
+              </div>
+              <div className="mt-1 text-xs text-white/50">Imported records: {sourceCounts.telegram ?? 0}</div>
+              <div className="mt-1 text-xs text-white/40">Select the exported JSON file</div>
+              <div className="mt-3 flex flex-col gap-2">
+                <button
+                  className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white hover:bg-white/15 transition-colors"
+                  onClick={chooseTelegramFile}
+                  disabled={portalBusy != null}
+                >
+                  Choose Telegram JSON
+                </button>
+                <button
+                  className="rounded-lg bg-sky-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-sky-500 transition-colors disabled:opacity-50"
+                  onClick={runTelegramImport}
+                  disabled={!telegramFilePath || portalBusy != null}
+                >
+                  {portalBusy === 'telegram' ? 'Importing…' : 'Import Telegram'}
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+              <div className="flex items-center gap-2">
+                <img src="./images/WhatsApp.jpg" alt="" className="h-6 w-6 rounded object-cover" />
+                <div className="text-sm text-white">WhatsApp (.txt Export)</div>
+                {(sourceCounts.whatsapp ?? 0) > 0 && (
+                  <span className="text-emerald-400 text-sm">✓</span>
+                )}
+              </div>
+              <div className="mt-1 text-xs text-white/50">Imported records: {sourceCounts.whatsapp ?? 0}</div>
+              <div className="mt-1 text-xs text-white/40">Select the exported chat text file</div>
+              <div className="mt-3 flex flex-col gap-2">
+                <button
+                  className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white hover:bg-white/15 transition-colors"
+                  onClick={chooseWhatsAppFile}
+                  disabled={portalBusy != null}
+                >
+                  Choose WhatsApp .txt
+                </button>
+                <button
+                  className="rounded-lg bg-sky-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-sky-500 transition-colors disabled:opacity-50"
+                  onClick={runWhatsAppImport}
+                  disabled={!whatsAppFilePath || portalBusy != null}
+                >
+                  {portalBusy === 'whatsapp' ? 'Importing…' : 'Import WhatsApp'}
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+              <div className="flex items-center gap-2">
+                <img src="./images/WhatsApp.jpg" alt="" className="h-6 w-6 rounded object-cover" />
+                <div className="text-sm text-white">WhatsApp Web (Extension)</div>
+                {(sourceCounts.whatsapp ?? 0) > 0 && (
+                  <span className="text-emerald-400 text-sm">✓</span>
+                )}
+              </div>
+              <div className="mt-1 text-xs text-white/50">Imported records: {sourceCounts.whatsapp ?? 0}</div>
+              <div className="mt-1 text-xs text-white/40">Use Chrome extension for easy export</div>
+              <div className="mt-3 flex flex-col gap-2">
+                <button
+                  className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white hover:bg-white/15 transition-colors"
+                  onClick={chooseWhatsAppJson}
+                  disabled={portalBusy != null}
+                >
+                  Choose WhatsApp .json
+                </button>
+                <button
+                  className="rounded-lg bg-green-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-green-500 transition-colors disabled:opacity-50"
+                  onClick={runWhatsAppJsonImport}
+                  disabled={!whatsAppJsonPath || portalBusy != null}
+                >
+                  {portalBusy === 'whatsapp' ? 'Importing…' : 'Import WhatsApp Web'}
+                </button>
+              </div>
+            </div>
+
+            {/* Facebook */}
+            <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+              <div className="flex items-center gap-2">
+                <div className="h-6 w-6 rounded bg-blue-600 flex items-center justify-center text-white text-xs font-bold">f</div>
+                <div className="text-sm text-white">Facebook</div>
+                {(sourceCounts.facebook ?? 0) > 0 && (
+                  <span className="text-emerald-400 text-sm">✓</span>
+                )}
+              </div>
+              <div className="mt-1 text-xs text-white/50">Imported records: {sourceCounts.facebook ?? 0}</div>
+              <div className="mt-1 text-xs text-white/40">Messages and posts from your Facebook data export</div>
+              <div className="mt-3 flex flex-col gap-2">
+                <button
+                  className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white hover:bg-white/15 transition-colors"
+                  onClick={chooseFacebookFolder}
+                  disabled={portalBusy != null}
+                >
+                  Choose Facebook export folder
+                </button>
+                <button
+                  className="rounded-lg bg-blue-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-blue-500 transition-colors disabled:opacity-50"
+                  onClick={runFacebookImport}
+                  disabled={!facebookFolderPath || portalBusy != null}
+                >
+                  {portalBusy === 'facebook' ? 'Importing…' : 'Import Facebook'}
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+              <div className="flex items-center gap-2">
+                <img src="./images/LLM.jpg" alt="" className="h-6 w-6 rounded object-cover" />
                 <div className="text-sm text-white">LLM Chats (ChatGPT, Claude, etc.)</div>
                 {(sourceCounts.llm_chat ?? 0) > 0 && (
                   <span className="text-emerald-400 text-sm">✓</span>
@@ -1094,6 +1262,115 @@ export default function ImportFlow({ onImported }: Props) {
                   {portalBusy === 'llm_chat' ? 'Importing…' : 'Import LLM Chats'}
                 </button>
               </div>
+            </div>
+
+            {/* Custom CSV */}
+            <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <img src="./images/CSV.jpg" alt="" className="h-6 w-6 rounded object-cover" />
+                  <div className="text-sm text-white">Custom CSV (Advanced)</div>
+                  {(sourceCounts.social_csv ?? 0) > 0 && (
+                    <span className="text-emerald-400 text-sm">✓</span>
+                  )}
+                </div>
+                <button
+                  className="rounded bg-white/10 px-2 py-1 text-xs text-white/80 hover:bg-white/15 transition-colors"
+                  onClick={() => setShowAdvancedCsv((v) => !v)}
+                  disabled={portalBusy != null}
+                >
+                  {showAdvancedCsv ? 'Hide' : 'Show'}
+                </button>
+              </div>
+              <div className="mt-1 text-xs text-white/50">Imported records: {sourceCounts.social_csv ?? 0}</div>
+              <div className="mt-1 text-xs text-white/40">
+                Use this only if a platform export doesn't match a dedicated importer.
+              </div>
+
+              {showAdvancedCsv && (
+                <>
+                  <div className="mt-3 flex flex-col gap-2">
+                    <button
+                      className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white hover:bg-white/15 transition-colors"
+                      onClick={chooseSocialCsvFile}
+                      disabled={portalBusy != null}
+                    >
+                      Choose CSV
+                    </button>
+                    <button
+                      className="rounded-lg bg-blue-500/90 px-3 py-2 text-sm font-medium text-white hover:bg-blue-500 transition-colors disabled:opacity-50"
+                      onClick={runSocialCsvImport}
+                      disabled={!socialCsvFilePath || portalBusy != null || !socialMapping.textColumn}
+                    >
+                      {portalBusy === 'social_csv' ? 'Importing…' : 'Import CSV'}
+                    </button>
+                  </div>
+
+                  {socialHeaders.length > 0 && (
+                    <div className="mt-3 rounded border border-white/10 bg-black/20 p-2">
+                      <div className="text-xs text-white/60">CSV Column Mapper</div>
+                      <div className="mt-2 grid gap-2">
+                        {[
+                          ['textColumn', 'Text/Content (Required)'],
+                          ['dateColumn', 'Date/Time'],
+                          ['authorColumn', 'Author/Sender'],
+                          ['recipientColumn', 'Recipient/Target'],
+                          ['channelColumn', 'Channel/Platform'],
+                          ['idColumn', 'External ID'],
+                        ].map(([key, label]) => (
+                          <label key={key} className="grid grid-cols-[150px_1fr] items-center gap-2 text-xs text-white/70">
+                            <span>{label}</span>
+                            <select
+                              className="rounded border border-white/10 bg-black/40 px-2 py-1 text-xs text-white"
+                              value={(socialMapping as Record<string, string | undefined>)[key] ?? ''}
+                              onChange={(e) =>
+                                setSocialMapping((prev) => ({
+                                  ...prev,
+                                  [key]: e.target.value || undefined,
+                                  ...(key === 'textColumn' && !e.target.value ? { textColumn: '' } : {}),
+                                }))
+                              }
+                            >
+                              <option value="">(none)</option>
+                              {socialHeaders.map((h) => (
+                                <option key={h} value={h}>
+                                  {h}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ))}
+                      </div>
+                      {socialSampleRows.length > 0 && (
+                        <div className="mt-3 overflow-auto rounded border border-white/10">
+                          <table className="min-w-full text-[11px]">
+                            <thead className="bg-white/5 text-white/60">
+                              <tr>
+                                {socialHeaders.slice(0, 6).map((h) => (
+                                  <th key={h} className="px-2 py-1 text-left font-medium">
+                                    {h}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {socialSampleRows.map((row, idx) => (
+                                <tr key={idx} className="border-t border-white/10 text-white/70">
+                                  {socialHeaders.slice(0, 6).map((h) => (
+                                    <td key={h} className="max-w-[180px] truncate px-2 py-1">
+                                      {row[h] ?? ''}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           </div>
         </div>

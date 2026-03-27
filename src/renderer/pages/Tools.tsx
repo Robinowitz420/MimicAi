@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { RedditSearchResult } from '../../types/reddit.types'
+import QueryResponse from '../components/TimeMachine/QueryResponse'
 
 type ChatMessage = {
   role: 'user' | 'assistant'
@@ -26,6 +27,20 @@ export default function ToolsPage() {
   const [debugError, setDebugError] = useState<string | null>(null)
   const [debugData, setDebugData] = useState<any>(null)
 
+  const [sourceLocks, setSourceLocks] = useState<{
+    includeReddit?: boolean
+    includeSms?: boolean
+    includeGmail?: boolean
+    includeInstagram?: boolean
+    includeFacebook?: boolean
+  }>({
+    includeReddit: true,
+    includeSms: true,
+    includeGmail: true,
+    includeInstagram: true,
+    includeFacebook: true,
+  })
+
   const canSendChat = useMemo(() => chatInput.trim().length >= 2, [chatInput])
 
   async function sendChat() {
@@ -40,6 +55,7 @@ export default function ToolsPage() {
     try {
       const result = await window.digitalTwin.askGemini({
         question,
+        sourceLocks,
       })
       setChatMessages((prev) => [
         ...prev,
@@ -103,18 +119,70 @@ export default function ToolsPage() {
           </div>
           <p className="mt-2 text-sm text-white/70">Talk directly to the SaaS model to verify what it knows.</p>
 
-          <div className="mt-4 h-[60vh] overflow-auto rounded-lg border border-white/10 bg-black/20 p-3">
+          <div className="mt-3 rounded-lg border border-white/10 bg-black/20 p-3">
+            <div className="text-xs font-medium text-white/60">Sources</div>
+            <div className="mt-2 flex flex-wrap gap-3 text-sm text-white/80">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={sourceLocks.includeReddit !== false}
+                  onChange={(e) => setSourceLocks((prev) => ({ ...prev, includeReddit: e.target.checked }))}
+                />
+                Reddit
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={sourceLocks.includeSms !== false}
+                  onChange={(e) => setSourceLocks((prev) => ({ ...prev, includeSms: e.target.checked }))}
+                />
+                SMS
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={sourceLocks.includeGmail !== false}
+                  onChange={(e) => setSourceLocks((prev) => ({ ...prev, includeGmail: e.target.checked }))}
+                />
+                Gmail
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={sourceLocks.includeInstagram !== false}
+                  onChange={(e) => setSourceLocks((prev) => ({ ...prev, includeInstagram: e.target.checked }))}
+                />
+                Instagram
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={sourceLocks.includeFacebook !== false}
+                  onChange={(e) => setSourceLocks((prev) => ({ ...prev, includeFacebook: e.target.checked }))}
+                />
+                Facebook
+              </label>
+            </div>
+          </div>
+
+          <div className="h-[60vh] overflow-auto rounded-lg border border-white/10 bg-black/20 p-3">
             <div className="space-y-3">
               {chatMessages.map((m, idx) => (
                 <div key={idx} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                   <div
                     className={`max-w-[92%] rounded-lg px-3 py-2 text-sm whitespace-pre-wrap ${
-                      m.role === 'user'
-                        ? 'bg-indigo-500/90 text-white'
-                        : 'border border-white/10 bg-black/30 text-white/85'
+                      m.role === 'user' ? 'bg-indigo-500/90 text-white' : 'border border-white/10 bg-black/30 text-white/85'
                     }`}
                   >
-                    {m.text}
+                    {m.role === 'assistant' ? (
+                      <QueryResponse
+                        question={chatMessages.slice(0, idx).reverse().find((x) => x.role === 'user')?.text ?? ''}
+                        answer={m.text}
+                        citations={m.sources ?? []}
+                      />
+                    ) : (
+                      m.text
+                    )}
                   </div>
                 </div>
               ))}

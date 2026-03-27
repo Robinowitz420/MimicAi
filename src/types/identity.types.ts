@@ -9,6 +9,12 @@ export type IdentitySource =
   | 'youtube'
   | 'instagram'
   | 'llm_chat'
+  | 'discord'
+  | 'tiktok'
+  | 'telegram'
+  | 'twitter'
+  | 'whatsapp'
+  | 'facebook'
 
 export type IdentityEvent = {
   source: IdentitySource

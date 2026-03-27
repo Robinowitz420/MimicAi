@@ -453,7 +453,7 @@ function parseGoogleVoiceSmsHtml(rawHtml: string): { messages: ParsedSmsMessage[
   return { messages, contactName }
 }
 
-function parseGoogleVoiceJson(parsed: unknown): IdentityEvent[] {
+function parseGoogleVoiceJson(parsed: unknown, userPhone?: string): IdentityEvent[] {
   const events: IdentityEvent[] = []
   const objs = flattenObjects(parsed)
   for (const obj of objs) {
@@ -465,6 +465,16 @@ function parseGoogleVoiceJson(parsed: unknown): IdentityEvent[] {
     if (text && (/\{\s*[^}]*:\s*[^;]*;/.test(text) || /Copyright.*Google.*Reserved/i.test(text))) continue
     if (!text && !hasVoiceSignal) continue
     const createdAt = toIso(obj.time) ?? toIso(obj.timestamp) ?? toIso(obj.date) ?? null
+    
+    // Determine if this is the user's message (they sent it)
+    // Check if the from field matches the user's phone number
+    const isUserMessage = Boolean(
+      userPhone && from && (
+        from.replace(/\D/g, '').includes(userPhone.replace(/\D/g, '')) ||
+        from.toLowerCase().includes('me')
+      )
+    )
+    
     pushEvent(events, {
       source: 'google_voice',
       kind: 'message',
@@ -473,7 +483,10 @@ function parseGoogleVoiceJson(parsed: unknown): IdentityEvent[] {
       participants: [from, to].filter(Boolean),
       channel: 'google_voice',
       externalId: textFromKeys(obj, ['id', 'conversationId']) || null,
-      metadata: obj,
+      metadata: {
+        ...obj,
+        isUserMessage,
+      },
     })
   }
   return events
@@ -587,6 +600,7 @@ export async function importGoogleVoiceTakeoutFromFolder(folderPath: string): Pr
   contactProfiles: PerContactVoiceProfile[]
 }> {
   const files = await listFilesRecursive(folderPath)
+  console.log('[GoogleVoice] Found', files.length, 'files in', folderPath)
   const events: IdentityEvent[] = []
   const contactMessagesMap = new Map<string, Array<{ text: string; isUserMessage: boolean; timestamp: string | null; senderName: string }>>()
   
@@ -603,18 +617,22 @@ export async function importGoogleVoiceTakeoutFromFolder(folderPath: string): Pr
       continue
     }
     if (lower.endsWith('.html') && (lower.includes('voice') || lower.includes('sms') || lower.includes('calls') || lower.includes('text'))) {
+      console.log('[GoogleVoice] Processing HTML file:', file)
       try {
         const raw = await readFile(file, 'utf8')
         // Use specialized SMS parser for text messages
         const { messages, contactName } = parseGoogleVoiceSmsHtml(raw)
+        console.log('[GoogleVoice] Parsed', messages.length, 'messages from', file, 'contact:', contactName)
         
-        // Bulk filtering: skip entire contact if business
-        if (contactName && isLikelyBusinessContact(contactName)) {
+        // Bulk filtering: skip entire contact if business (only for multi-message threads)
+        if (contactName && isLikelyBusinessContact(contactName) && messages.length >= 3) {
+          console.log('[GoogleVoice] Skipping business contact:', contactName)
           continue
         }
         
-        // Quality filtering: only import conversation threads (back-and-forth)
-        if (!isConversationThread(messages)) {
+        // Quality filtering: only require conversation threads for 5+ messages
+        // Single messages and small threads are allowed through
+        if (messages.length >= 5 && !isConversationThread(messages)) {
           continue
         }
         
@@ -634,8 +652,9 @@ export async function importGoogleVoiceTakeoutFromFolder(folderPath: string): Pr
         
         // Process messages from valid conversations
         for (const msg of messages) {
-          // Skip if this message is likely spam
-          if (isLikelySpamMessage(msg.text, msg.senderName, msg.senderPhone, messages.length)) {
+          // Skip if this message is likely spam (only for single-message threads)
+          // For multi-message threads, allow through even if spam-like
+          if (messages.length === 1 && isLikelySpamMessage(msg.text, msg.senderName, msg.senderPhone, messages.length)) {
             continue
           }
           

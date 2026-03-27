@@ -221,9 +221,14 @@ export function analyzeVoice(input: AnalyzeVoiceInput): VoiceProfile {
     casualHits += (b.match(contractionRe) ?? []).length
     casualHits += (b.match(slangRe) ?? []).length
 
-    // naive formal marker: proper sentence capitalization / fewer contractions
+    // Casual marker: lowercase start indicates casual style
+    const hasLowerStart = /^[a-z]/.test(b.trim())
+    if (hasLowerStart) casualHits += 2
+    
+    // Formal marker: proper capitalization (but not all-caps)
     const hasCapStart = /^[A-Z]/.test(b.trim())
-    if (hasCapStart) formalHits += 1
+    const hasAllCaps = /^[A-Z\s]+$/.test(b.trim().slice(0, 20))
+    if (hasCapStart && !hasAllCaps) formalHits += 1
 
     humorHits += (b.match(humorRe) ?? []).length
     seriousHits += (b.match(seriousRe) ?? []).length
@@ -310,13 +315,14 @@ export function analyzeVoice(input: AnalyzeVoiceInput): VoiceProfile {
     longWordRatio > 0.18 ? 'technical' : longWordRatio > 0.12 ? 'advanced' : longWordRatio > 0.08 ? 'moderate' : 'simple'
 
   // Representative examples: pick medium length closest to median
+  // Include short examples (>= 20 chars) to capture casual style
   const scored = filtered
     .map((c) => ({
       text: normalizeTextForExamples(c.body),
       score: c.score ?? 0,
       wc: words(c.body).length,
     }))
-    .filter((x) => x.text.length >= 80)
+    .filter((x) => x.text.length >= 20)
 
   const rep = [...scored]
     .sort((a, b) => Math.abs(a.wc - medianLength) - Math.abs(b.wc - medianLength))

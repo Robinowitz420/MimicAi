@@ -121,27 +121,45 @@ export function createTrainingControl(): VoiceTrainingControl {
   }
 }
 
-// Quality filter for training data - only include substantive content
-function isHighQualityText(text: string, minLen: number): boolean {
-  if (text.length < minLen) return false
-  // Skip very short or low-effort content
+// Quality filter for training data - source-aware to preserve natural voice
+function isHighQualityText(text: string, minLen: number, source?: string): boolean {
+  // SMS/Instagram/Discord are naturally short - use lower thresholds
+  const isShortFormSource = ['sms', 'instagram', 'discord', 'whatsapp', 'telegram'].includes(source ?? '')
+  const effectiveMinLen = isShortFormSource ? 5 : minLen
+  const effectiveMinWords = isShortFormSource ? 1 : 3
+  
+  if (text.length < effectiveMinLen) return false
   const words = text.split(/\s+/).length
-  if (words < 5) return false
-  // Skip content that's mostly URLs or mentions
+  if (words < effectiveMinWords) return false
+  
+  // Skip content that's mostly URLs (but allow for short-form)
   const urlCount = (text.match(/https?:\/\//g) ?? []).length
   if (urlCount > 3 && text.length < 200) return false
-  // Skip content that's mostly emojis
-  const emojiCount = (text.match(/[\u{1F300}-\u{1F9FF}]/gu) ?? []).length
-  if (emojiCount > words / 3) return false
+  
+  // Don't reject emoji-heavy messages for casual platforms - that's natural voice
+  if (!isShortFormSource) {
+    const emojiCount = (text.match(/[\u{1F300}-\u{1F9FF}]/gu) ?? []).length
+    if (emojiCount > words / 2) return false
+  }
+  
   return true
 }
 
-// Score-based filtering - prioritize high-engagement content
-function scoreContent(item: { text: string; score: number }): number {
+// Score-based filtering - platform-aware to preserve natural voice
+function scoreContent(item: { text: string; score: number; source?: string }): number {
   let score = 0
-  // Length bonus (optimal 50-500 chars)
-  if (item.text.length >= 50 && item.text.length <= 500) score += 10
-  else if (item.text.length >= 30) score += 5
+  const isShortForm = ['sms', 'instagram', 'discord', 'whatsapp', 'telegram'].includes(item.source ?? '')
+  
+  if (isShortForm) {
+    // Short messages are GOOD for these platforms - natural voice
+    if (item.text.length >= 10 && item.text.length <= 150) score += 10
+    else if (item.text.length >= 5) score += 5
+  } else {
+    // Long-form scoring for Reddit/posts
+    if (item.text.length >= 50 && item.text.length <= 500) score += 10
+    else if (item.text.length >= 30) score += 5
+  }
+  
   // Engagement score bonus
   score += Math.min(item.score / 10, 20) // Cap at 20 points
   // Substantive content bonus
@@ -185,8 +203,8 @@ export async function trainVoiceWithGemini(
   const chunkSizeDefault = 30
   const maxChunkCharsDefault = 16_000
   const maxItemCharsDefault = 900
-  const maxItemsDefault = 5000 // Limit to prevent massive training sets
-  const minTextLenDefault = 50 // Higher threshold for quality
+  const maxItemsDefault = 999999 // No cap - use ALL messages no matter how long it takes
+  const minTextLenDefault = 20 // Lower threshold to include more natural messages
 
   const chunkSize =
     opts.tuning?.chunkSize ??
@@ -234,56 +252,53 @@ export async function trainVoiceWithGemini(
   }
 
   const comments = dataset.comments
-    .map((c) => ({ text: (c.body ?? '').trim(), score: c.score ?? 0 }))
-    .filter((c) => c.text.length > 0 && isHighQualityText(c.text, minTextLen))
+    .map((c) => ({ text: (c.body ?? '').trim(), score: c.score ?? 0, source: 'reddit' }))
+    .filter((c) => c.text.length > 0 && isHighQualityText(c.text, minTextLen, 'reddit'))
 
   const posts = dataset.posts
-    .map((p) => ({ text: `${p.title ?? ''}\n${p.body ?? ''}`.trim(), score: p.score ?? 0 }))
-    .filter((p) => p.text.length > 0 && isHighQualityText(p.text, minTextLen))
+    .map((p) => ({ text: `${p.title ?? ''}\n${p.body ?? ''}`.trim(), score: p.score ?? 0, source: 'reddit' }))
+    .filter((p) => p.text.length > 0 && isHighQualityText(p.text, minTextLen, 'reddit'))
 
-  // Load SMS and Instagram from identity timeline for voice training
+  // Load ALL messages from identity timeline for comprehensive voice training
   const identityTimeline = await loadIdentityTimeline()
   const identityEvents = identityTimeline?.events ?? []
   
-  // SMS messages (user's outbound texts)
-  const smsMessages = identityEvents
-    .filter((e): e is import('../types/identity.types.js').IdentityEvent => 
-      e.source === 'sms' && e.metadata?.isUserMessage === true
+  // All text-based sources for voice training
+  const allMessages = identityEvents
+    .filter((e) =>
+      e.source === 'sms' ||
+      e.source === 'instagram' ||
+      e.source === 'facebook' ||
+      e.source === 'gmail' ||
+      e.source === 'discord' ||
+      e.source === 'telegram' ||
+      e.source === 'whatsapp' ||
+      e.source === 'twitter' ||
+      e.source === 'google_voice' ||
+      e.source === 'llm_chat'
     )
-    .map(e => ({ text: (e.text ?? '').trim(), score: 0 }))
-    .filter(m => m.text.length > 0 && isHighQualityText(m.text, minTextLen))
-  
-  // Instagram DMs (user's outbound messages)
-  const instagramMessages = identityEvents
-    .filter((e): e is import('../types/identity.types.js').IdentityEvent => 
-      e.source === 'instagram' && e.kind === 'message' && e.metadata?.isUserMessage === true
-    )
-    .map(e => ({ text: (e.text ?? '').trim(), score: 0 }))
-    .filter(m => m.text.length > 0 && isHighQualityText(m.text, minTextLen))
-  
-  // Instagram comments (always user's own)
-  const instagramComments = identityEvents
-    .filter((e): e is import('../types/identity.types.js').IdentityEvent => 
-      e.source === 'instagram' && e.kind === 'comment'
-    )
-    .map(e => ({ text: (e.text ?? '').trim(), score: 0 }))
-    .filter(m => m.text.length > 0 && isHighQualityText(m.text, minTextLen))
-  
-  // LLM chat prompts (user's messages to ChatGPT, Claude, etc.)
-  const llmChatMessages = identityEvents
-    .filter((e): e is import('../types/identity.types.js').IdentityEvent => 
-      e.source === 'llm_chat' && e.metadata?.isUserMessage === true
-    )
-    .map(e => ({ text: (e.text ?? '').trim(), score: 0 }))
-    .filter(m => m.text.length > 0 && isHighQualityText(m.text, minTextLen))
+    .map(e => ({
+      text: (e.text ?? '').trim(),
+      score: 0,
+      source: e.source,
+      isUserMessage: e.metadata?.isUserMessage === true,
+    }))
+    .filter(m => m.text.length > 0 && isHighQualityText(m.text, minTextLen, m.source))
+
+  console.log(`[VoiceTrainer] Total messages for voice training: ${allMessages.length}`)
+  console.log(`[VoiceTrainer] By source:`, 
+    Object.entries(
+      allMessages.reduce((acc, m) => {
+        acc[m.source] = (acc[m.source] || 0) + 1
+        return acc
+      }, {} as Record<string, number>)
+    ).map(([src, cnt]) => `${src}: ${cnt}`).join(', ')
+  )
 
   const localBaseline = analyzeVoice({
     comments: [
       ...dataset.comments.map((c) => ({ body: c.body ?? '', score: c.score ?? undefined })),
-      ...smsMessages.map(m => ({ body: m.text, score: undefined })),
-      ...instagramMessages.map(m => ({ body: m.text, score: undefined })),
-      ...instagramComments.map(m => ({ body: m.text, score: undefined })),
-      ...llmChatMessages.map(m => ({ body: m.text, score: undefined })),
+      ...allMessages.map(m => ({ body: m.text, score: undefined })),
     ],
     posts: dataset.posts.map((p) => ({
       title: p.title ?? '',
@@ -298,12 +313,12 @@ export async function trainVoiceWithGemini(
   }
 
   // Score and filter content, prioritize high-quality
-  const allScored = [...comments, ...posts, ...smsMessages, ...instagramMessages, ...instagramComments, ...llmChatMessages]
-    .map(item => ({ ...item, qualityScore: scoreContent(item) }))
-    .sort((a, b) => b.qualityScore - a.qualityScore || b.score - a.score)
+  const allScored = [...comments, ...posts, ...allMessages]
+    .map(item => ({ ...item, finalScore: scoreContent(item) }))
+    .sort((a, b) => b.finalScore - a.finalScore)
     .slice(0, maxItems)
 
-  // Chunk by item count and prompt size to avoid slow / timed-out generations.
+  // Chunk by item count and prompt size to avoid slow / timed out generations.
   const chunks = chunkBySizeAndChars(allScored, chunkSize, maxChunkChars, maxItemChars)
   console.log('[VoiceTrainer] Training set', {
     totalItems: allScored.length,
@@ -311,7 +326,7 @@ export async function trainVoiceWithGemini(
     maxChunkChars,
     maxItemChars,
     chunks: chunks.length,
-    filtered: comments.length + posts.length + smsMessages.length + instagramMessages.length + instagramComments.length + llmChatMessages.length,
+    filtered: comments.length + posts.length + allMessages.length,
   })
 
   const total = Math.max(1, chunks.length)
@@ -333,10 +348,10 @@ export async function trainVoiceWithGemini(
       totalItems: allScored.length,
       comments: comments.length,
       posts: posts.length,
-      smsMessages: smsMessages.length,
-      instagramMessages: instagramMessages.length,
-      instagramComments: instagramComments.length,
-      llmChatMessages: llmChatMessages.length,
+      smsMessages: allMessages.filter(m => m.source === 'sms').length,
+      instagramMessages: allMessages.filter(m => m.source === 'instagram').length,
+      instagramComments: 0, // Comments are now part of allMessages
+      llmChatMessages: allMessages.filter(m => m.source === 'llm_chat').length,
     })
   }
 
@@ -648,14 +663,15 @@ ${JSON.stringify({
 
   // Record training metadata
   profile.trainedAt = new Date().toISOString()
-  profile.trainingSources = {
+  const stats = {
     redditComments: dataset.comments.length,
     redditPosts: dataset.posts.length,
-    smsMessages: smsMessages.length,
-    instagramMessages: instagramMessages.length,
-    instagramComments: instagramComments.length,
-    llmChatMessages: llmChatMessages.length,
+    smsMessages: allMessages.filter(m => m.source === 'sms').length,
+    instagramMessages: allMessages.filter(m => m.source === 'instagram').length,
+    instagramComments: 0, // Comments are now part of allMessages
+    llmChatMessages: allMessages.filter(m => m.source === 'llm_chat').length,
   }
+  profile.trainingSources = stats
 
   // Clear checkpoint on success
   await clearVoiceCheckpoint()

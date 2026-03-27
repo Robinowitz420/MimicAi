@@ -148,7 +148,7 @@ function parseMboxMessages(rawMbox: string): Array<{ headers: HeaderMap; body: s
   return messages
 }
 
-export async function importGmailEventsFromJson(filePath: string): Promise<IdentityEvent[]> {
+export async function importGmailEventsFromJson(filePath: string, userEmail?: string): Promise<IdentityEvent[]> {
   const raw = await readFile(filePath, 'utf8')
   const parsed = JSON.parse(raw) as unknown
   const messages: GmailMessage[] = Array.isArray(parsed)
@@ -192,6 +192,15 @@ export async function importGmailEventsFromJson(filePath: string): Promise<Ident
         .filter(Boolean),
     )
 
+    // Determine if this is the user's email (they sent it)
+    // Check if the From address matches the user's email
+    const isUserMessage = Boolean(
+      userEmail && from && (
+        from.toLowerCase().includes(userEmail.toLowerCase()) ||
+        from.toLowerCase().match(new RegExp(`<${userEmail.toLowerCase()}>`))
+      )
+    )
+
     events.push({
       source: 'gmail',
       kind: 'email',
@@ -203,6 +212,9 @@ export async function importGmailEventsFromJson(filePath: string): Promise<Ident
       metadata: {
         threadId: msg.threadId ?? null,
         labels: msg.labelIds ?? [],
+        isUserMessage,
+        from,
+        to,
       },
     })
   }
@@ -210,7 +222,7 @@ export async function importGmailEventsFromJson(filePath: string): Promise<Ident
   return events
 }
 
-export async function importGmailEventsFromMbox(filePath: string): Promise<IdentityEvent[]> {
+export async function importGmailEventsFromMbox(filePath: string, userEmail?: string): Promise<IdentityEvent[]> {
   const raw = await readFile(filePath, 'utf8')
   const messages = parseMboxMessages(raw)
   const events: IdentityEvent[] = []
@@ -247,6 +259,14 @@ export async function importGmailEventsFromMbox(filePath: string): Promise<Ident
           .filter(Boolean),
       )
 
+    // Determine if this is the user's email (they sent it)
+    const isUserMessage = Boolean(
+      userEmail && from && (
+        from.toLowerCase().includes(userEmail.toLowerCase()) ||
+        from.toLowerCase().match(new RegExp(`<${userEmail.toLowerCase()}>`))
+      )
+    )
+
     events.push({
       source: 'gmail',
       kind: 'email',
@@ -257,6 +277,9 @@ export async function importGmailEventsFromMbox(filePath: string): Promise<Ident
       externalId: msg.headers['message-id'] ?? null,
       metadata: {
         labels: [],
+        isUserMessage,
+        from,
+        to,
       },
     })
   }

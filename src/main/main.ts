@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
 import * as path from 'node:path'
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { importRedditExportFromFolder } from './dataProcessor.js'
+import { importRedditToIdentity } from './dataProcessor.js'
 import type { RedditDataset, RedditImportProgress, RedditSearchResult } from '../types/reddit.types.js'
 import type { GoogleTakeoutImportResult, IdentityEvent, IdentityImportResult, SocialCsvMapping } from '../types/identity.types.js'
 import type {
@@ -43,8 +43,15 @@ import {
 import {
   importInstagramMessagesFromFolder,
   importInstagramCommentsFromFolder,
+  importInstagramAllFromFolder,
 } from './importers/instagram.js'
 import { importLLMChatsFromFolder } from './importers/llmChat.js'
+import { importDiscordFromFolder } from './importers/discord.js'
+import { importTikTokFromFolder } from './importers/tiktok.js'
+import { importTelegramFromJsonFile, importTelegramFromFolder } from './importers/telegram.js'
+import { importTwitterFromFolder } from './importers/twitter.js'
+import { importWhatsAppFromTxtFile, importWhatsAppFromJson } from './importers/whatsapp.js'
+import { importFacebookFromFolder } from './importers/facebook.js'
 import {
   detectQueryType,
   extractPhrase,
@@ -70,10 +77,41 @@ import {
   evidenceOfDisclosure,
   buildDisclosurePrompt,
 } from './memory/retrieval.js'
+import {
+  loadKnowledgeStore,
+  saveKnowledgeStore,
+  queryKnowledge,
+  rebuildIndexes,
+} from './knowledgeStore.js'
+import {
+  extractEntitiesFromTimeline,
+  mergeEntities,
+} from './entityExtractor.js'
+import type { PersonalKnowledgeStore } from '../types/knowledge.types.js'
+
+import { loadSettings, saveSettings, getPreferredProvider, getAnthropicApiKey } from './settingsStore.js'
+import Anthropic from '@anthropic-ai/sdk'
+import { getOllamaModels } from './memory/ollamaClient.js'
+import { buildAllStyleGuides, listStyleGuides } from './ai/styleGuideBuilder.js'
+import { buildAllConversationHistories, searchHistoryForTopic, getRecentThreads, getUnresolvedTopics } from './ai/conversationHistoryTracker.js'
+import { buildAllRelationshipProfiles, listRelationshipProfiles, loadRelationshipProfile } from './ai/relationshipProfileBuilder.js'
+import { retrieveContext } from './ai/contextRetriever.js'
+import { generateContextAwareMessage, isClaudeAvailable } from './ai/claudeClient.js'
+import { generateRecommendations } from './ai/recommendationGenerator.js'
+import { generateInsightsDashboard } from './ai/insightsGenerator.js'
 
 // Load .env.local for Gemini API key
 import { config } from 'dotenv'
-config({ path: path.join(process.cwd(), '.env.local') })
+
+// Load .env.local immediately using process.cwd() for dev mode
+// For packaged apps, we'll need to handle this differently
+const devEnvPath = path.join(process.cwd(), '.env.local')
+config({ path: devEnvPath })
+
+// Also try to load from app directory if in packaged mode (will be called after app ready)
+let envLoaded = !!process.env.GEMINI_API_KEY
+console.log('[Main] Dev mode .env.local path:', devEnvPath)
+console.log('[Main] GEMINI_API_KEY present after dev load:', envLoaded)
 
 const projectRoot = process.cwd()
 
@@ -315,6 +353,7 @@ User question: "${input.userQuestion}"
 Respond as yourself in first person. Keep it natural and human.`
 }
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 function pickWriteExamples(dataset: RedditDataset, topic: string, fallback: string[]) {
   const queryTokens = words(topic).filter((w) => w.length >= 3)
   const pool = [
@@ -472,6 +511,7 @@ function median(nums: number[]) {
   return sorted[mid]
 }
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 function pickSmsUserExamples(
   timeline: Awaited<ReturnType<typeof loadIdentityTimeline>>,
   topic: string,
@@ -803,6 +843,7 @@ function computeStyleEnvelopeFromSmsExamples(examples: string[]) {
   }
 }
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 function getModeSourceWeights(mode: WriteAgentRequest['voiceMode']) {
   switch (mode) {
     case 'personal_text':
@@ -820,6 +861,7 @@ function getModeSourceWeights(mode: WriteAgentRequest['voiceMode']) {
   }
 }
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 function applySourceLocks(
   weights: { sms: number; reddit: number; gmail: number },
   locks: WriteAgentRequest['sourceLocks'],
@@ -989,6 +1031,16 @@ function registerIpcHandlers() {
     return result.filePaths[0]
   })
 
+  ipcMain.handle('data:selectInstagramFolder', async () => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Instagram export folder (your_instagram_activity)',
+      properties: ['openDirectory'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
   ipcMain.handle('data:selectLLMChatFolder', async () => {
     if (!mainWindow) return null
     const result = await dialog.showOpenDialog(mainWindow, {
@@ -999,14 +1051,70 @@ function registerIpcHandlers() {
     return result.filePaths[0]
   })
 
-  ipcMain.handle('reddit:importFromFolder', async (_event, folderPath: string) => {
+  ipcMain.handle('data:selectDiscordFolder', async () => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Discord data export folder (unzipped)',
+      properties: ['openDirectory'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle('data:selectTikTokFolder', async () => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select TikTok data export folder (unzipped)',
+      properties: ['openDirectory'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle('data:selectTwitterFolder', async () => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Twitter/X archive folder (unzipped)',
+      properties: ['openDirectory'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle('data:selectTelegramFile', async () => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Telegram JSON export file (result.json)',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle('data:selectWhatsAppFile', async () => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select WhatsApp exported chat (.txt)',
+      properties: ['openFile'],
+      filters: [{ name: 'Text', extensions: ['txt'] }],
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle('reddit:importFromFolder', async (_event, folderPath: string): Promise<IdentityImportResult> => {
     if (!mainWindow) throw new Error('Main window not ready')
 
-    const dataset = await importRedditExportFromFolder(folderPath, (p) => {
+    const result = await importRedditToIdentity(folderPath, (p) => {
       mainWindow?.webContents.send('reddit:importProgress', p)
     })
 
-    return dataset
+    return {
+      source: 'reddit',
+      imported: result.imported,
+      totalAfterImport: result.totalAfterImport,
+    }
   })
 
   ipcMain.handle('data:importGmailFile', async (_event, filePath: string): Promise<IdentityImportResult> => {
@@ -1122,11 +1230,112 @@ function registerIpcHandlers() {
     }
   })
 
+  ipcMain.handle('data:importInstagramAllFolder', async (_event, folderPath: string): Promise<IdentityImportResult> => {
+    const result = await importInstagramAllFromFolder(folderPath)
+    const allEvents = [...result.messages, ...result.comments]
+    const merged = await upsertIdentityEvents(allEvents)
+    return {
+      source: 'instagram',
+      imported: merged.imported,
+      totalAfterImport: merged.totalAfterImport,
+    }
+  })
+
+  ipcMain.handle('data:selectFacebookFolder', async () => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Facebook export folder (your_facebook_activity)',
+      properties: ['openDirectory'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle('data:importFacebookFolder', async (_event, folderPath: string): Promise<IdentityImportResult> => {
+    const events = await importFacebookFromFolder(folderPath)
+    const merged = await upsertIdentityEvents(events)
+    return {
+      source: 'facebook',
+      imported: merged.imported,
+      totalAfterImport: merged.totalAfterImport,
+    }
+  })
+
   ipcMain.handle('data:importLLMChatFolder', async (_event, folderPath: string): Promise<IdentityImportResult> => {
     const events = await importLLMChatsFromFolder(folderPath)
     const merged = await upsertIdentityEvents(events)
     return {
       source: 'llm_chat',
+      imported: merged.imported,
+      totalAfterImport: merged.totalAfterImport,
+    }
+  })
+
+  ipcMain.handle('data:importDiscordFolder', async (_event, folderPath: string): Promise<IdentityImportResult> => {
+    const events = await importDiscordFromFolder(folderPath)
+    const merged = await upsertIdentityEvents(events)
+    return {
+      source: 'discord',
+      imported: merged.imported,
+      totalAfterImport: merged.totalAfterImport,
+    }
+  })
+
+  ipcMain.handle('data:importTikTokFolder', async (_event, folderPath: string): Promise<IdentityImportResult> => {
+    const events = await importTikTokFromFolder(folderPath)
+    const merged = await upsertIdentityEvents(events)
+    return {
+      source: 'tiktok',
+      imported: merged.imported,
+      totalAfterImport: merged.totalAfterImport,
+    }
+  })
+
+  ipcMain.handle('data:importTwitterFolder', async (_event, folderPath: string): Promise<IdentityImportResult> => {
+    const events = await importTwitterFromFolder(folderPath)
+    const merged = await upsertIdentityEvents(events)
+    return {
+      source: 'twitter',
+      imported: merged.imported,
+      totalAfterImport: merged.totalAfterImport,
+    }
+  })
+
+  ipcMain.handle('data:importTelegramFile', async (_event, filePath: string): Promise<IdentityImportResult> => {
+    const events = await importTelegramFromJsonFile(filePath)
+    const merged = await upsertIdentityEvents(events)
+    return {
+      source: 'telegram',
+      imported: merged.imported,
+      totalAfterImport: merged.totalAfterImport,
+    }
+  })
+
+  ipcMain.handle('data:importTelegramFolder', async (_event, folderPath: string): Promise<IdentityImportResult> => {
+    const events = await importTelegramFromFolder(folderPath)
+    const merged = await upsertIdentityEvents(events)
+    return {
+      source: 'telegram',
+      imported: merged.imported,
+      totalAfterImport: merged.totalAfterImport,
+    }
+  })
+
+  ipcMain.handle('data:importWhatsAppFile', async (_event, filePath: string): Promise<IdentityImportResult> => {
+    const events = await importWhatsAppFromTxtFile(filePath)
+    const merged = await upsertIdentityEvents(events)
+    return {
+      source: 'whatsapp',
+      imported: merged.imported,
+      totalAfterImport: merged.totalAfterImport,
+    }
+  })
+
+  ipcMain.handle('data:importWhatsAppJson', async (_event, filePath: string): Promise<IdentityImportResult> => {
+    const events = await importWhatsAppFromJson(filePath)
+    const merged = await upsertIdentityEvents(events)
+    return {
+      source: 'whatsapp',
       imported: merged.imported,
       totalAfterImport: merged.totalAfterImport,
     }
@@ -1286,12 +1495,21 @@ function registerIpcHandlers() {
     if (!mainWindow) throw new Error('Main window not ready')
 
     const datasetPath = path.join(app.getPath('userData'), 'reddit.normalized.json')
-    let dataset: RedditDataset | null = null
+    let dataset: RedditDataset
     try {
       const raw = await readFile(datasetPath, 'utf8')
       dataset = JSON.parse(raw) as RedditDataset
     } catch {
-      throw new Error('No Reddit dataset found. Import your Reddit export first.')
+      // Reddit dataset is optional now - we can train on identity timeline alone
+      dataset = {
+        comments: [],
+        posts: [],
+        source: 'reddit',
+        importedAt: new Date().toISOString(),
+        saved: [],
+        upvoted: [],
+        subreddits: [],
+      }
     }
 
     let lastTrainPercent = 0
@@ -1307,8 +1525,8 @@ function registerIpcHandlers() {
 
     sendTrainProgress({
       stage: 'training',
-      percent: resumeFromCheckpoint ? -1 : 0, // -1 indicates resuming
-      message: resumeFromCheckpoint ? 'Resuming voice training from checkpoint…' : 'Starting voice training…',
+      percent: resumeFromCheckpoint ? -1 : 0,
+      message: resumeFromCheckpoint ? 'Resuming complete knowledge system build…' : 'Building complete knowledge system…',
     })
 
     const originalLog = console.log
@@ -1346,18 +1564,87 @@ function registerIpcHandlers() {
     trainingControl = createTrainingControl()
 
     try {
+      // PHASE 1: Voice Training (0-30%)
+      sendTrainProgress({
+        stage: 'training',
+        percent: 0,
+        message: 'Phase 1/4: Training voice profile on ALL messages…',
+      })
+      
       const profile = await trainVoiceWithGemini(dataset, {
         model: process.env.GEMINI_MODEL ?? 'gemini-2.5-flash',
-        onProgress: (p) => sendTrainProgress(p),
+        onProgress: (p) => {
+          // Scale voice training to 0-30%
+          sendTrainProgress({
+            ...p,
+            percent: (p.percent ?? 0) * 0.3,
+          })
+        },
         resumeFromCheckpoint,
         control: trainingControl,
       })
       await saveVoiceProfile(profile)
+      
+      // PHASE 2: Relationship Profiles (30-50%)
+      sendTrainProgress({
+        stage: 'training',
+        percent: 30,
+        message: 'Phase 2/4: Analyzing relationships with each contact…',
+      })
+      
+      const { generateAllRelationshipProfiles, saveRelationshipProfiles } = await import('./ai/relationshipProfiler.js')
+      const relationshipProfiles = await generateAllRelationshipProfiles((current, total, contactName) => {
+        const phasePercent = 30 + (current / total) * 20
+        sendTrainProgress({
+          stage: 'training',
+          percent: phasePercent,
+          message: `Analyzing relationship with ${contactName} (${current}/${total})…`,
+        })
+      })
+      await saveRelationshipProfiles(relationshipProfiles)
+      
+      // PHASE 3: Knowledge Base (50-75%)
+      sendTrainProgress({
+        stage: 'training',
+        percent: 50,
+        message: 'Phase 3/4: Extracting knowledge (people, places, events, facts)…',
+      })
+      
+      const { generateKnowledgeBase, saveKnowledgeBase } = await import('./ai/knowledgeExtractor.js')
+      const knowledgeBase = await generateKnowledgeBase((current, total) => {
+        const phasePercent = 50 + (current / total) * 25
+        sendTrainProgress({
+          stage: 'training',
+          percent: phasePercent,
+          message: `Extracting knowledge batch ${current}/${total}…`,
+        })
+      })
+      await saveKnowledgeBase(knowledgeBase)
+      
+      // PHASE 4: Event Timeline (75-100%)
+      sendTrainProgress({
+        stage: 'training',
+        percent: 75,
+        message: 'Phase 4/4: Building event timeline (major life events)…',
+      })
+      
+      const { generateEventTimeline, saveEventTimeline } = await import('./ai/eventTimelineExtractor.js')
+      const eventTimeline = await generateEventTimeline((current, total) => {
+        const phasePercent = 75 + (current / total) * 25
+        sendTrainProgress({
+          stage: 'training',
+          percent: phasePercent,
+          message: `Processing time period ${current}/${total}…`,
+        })
+      })
+      await saveEventTimeline(eventTimeline)
+      
       sendTrainProgress({
         stage: 'training',
         percent: 100,
-        message: 'Voice training complete.',
+        message: `Complete! Built: Voice profile, ${relationshipProfiles.length} relationship profiles, ${knowledgeBase.entities.length} entities, ${eventTimeline.events.length} life events.`,
       })
+      
       trainingControl = null
       return profile
     } catch (e) {
@@ -1365,7 +1652,7 @@ function registerIpcHandlers() {
       mainWindow.webContents.send('voice:trainProgress', {
         stage: 'training',
         percent: lastTrainPercent,
-        message: `Training paused: ${details}`,
+        message: `Build paused: ${details}`,
       })
       trainingControl = null
       throw e
@@ -1561,6 +1848,300 @@ function registerIpcHandlers() {
     return checkGeminiHealth()
   })
 
+  ipcMain.handle('settings:load', async () => {
+    const s = await loadSettings()
+    return {
+      anthropicApiKeyPresent: Boolean(s.anthropicApiKey && s.anthropicApiKey.trim().length > 0),
+      ollamaEndpoint: s.ollamaEndpoint,
+      ollamaModel: s.ollamaModel,
+      preferredProvider: s.preferredProvider,
+    }
+  })
+
+  ipcMain.handle(
+    'settings:save',
+    async (
+      _event,
+      input: {
+        anthropicApiKey?: string
+        ollamaEndpoint?: string
+        ollamaModel?: string
+        preferredProvider?: 'claude' | 'gemini' // For writing only. Ollama is always used for analysis.
+      },
+    ) => {
+      const current = await loadSettings()
+      await saveSettings({
+        ...current,
+        anthropicApiKey: input.anthropicApiKey,
+        ollamaEndpoint: input.ollamaEndpoint,
+        ollamaModel: input.ollamaModel,
+        preferredProvider: input.preferredProvider,
+      })
+      return true
+    },
+  )
+
+  ipcMain.handle('settings:testAnthropic', async (_event, input: { apiKey: string }) => {
+    const key = (input?.apiKey ?? '').trim()
+    if (key.length < 10) return { ok: false, message: 'API key looks too short.' }
+    try {
+      const client = new Anthropic({ apiKey: key })
+      const r = (await withTimeout(
+        client.messages.create({
+          model: 'claude-3-5-sonnet-20241022',
+          max_tokens: 16,
+          messages: [{ role: 'user', content: 'Say "ok".' }],
+        }),
+        20_000,
+        'Anthropic test',
+      )) as { model?: string }
+      return { ok: true, message: `OK (${r.model})` }
+    } catch (e) {
+      const details = e instanceof Error ? e.message : String(e)
+      return { ok: false, message: details }
+    }
+  })
+
+  ipcMain.handle('settings:testOllama', async (_event, _input: { endpoint: string }) => {
+    // Note: ollamaClient currently uses a fixed host; for now we just verify local Ollama.
+    // We still return model list so user can confirm Granite is installed.
+    const running = await isOllamaRunning()
+    if (!running) return { ok: false, message: 'Ollama is not reachable on http://localhost:11434.' }
+    const models = await getOllamaModels()
+    return { ok: true, message: `OK (${models.length} models found)`, models }
+  })
+
+  ipcMain.handle('styleGuides:buildAll', async () => {
+    const settings = await loadSettings()
+    const count = await buildAllStyleGuides({
+      endpoint: settings.ollamaEndpoint,
+      model: settings.ollamaModel,
+    })
+    return { ok: true, count }
+  })
+
+  ipcMain.handle('styleGuides:list', async () => {
+    const guides = await listStyleGuides()
+    return guides.map((g) => ({
+      contactKey: g.contactKey,
+      tone: g.guide.tone,
+      formality: g.guide.formality,
+      confidence: g.guide.metadata?.confidence ?? null,
+      messageCount: g.guide.metadata?.messageCount ?? null,
+    }))
+  })
+
+  // === Relationship Profiles ===
+  ipcMain.handle('profiles:buildAll', async () => {
+    const settings = await loadSettings()
+    const count = await buildAllRelationshipProfiles({
+      endpoint: settings.ollamaEndpoint,
+      model: settings.ollamaModel,
+    })
+    return { ok: true, count }
+  })
+
+  ipcMain.handle('profiles:list', async () => {
+    const profiles = await listRelationshipProfiles()
+    return profiles
+  })
+
+  ipcMain.handle('profiles:get', async (_event, contactKey: string) => {
+    const profile = await loadRelationshipProfile(contactKey)
+    return profile
+  })
+
+  // === Conversation History ===
+  ipcMain.handle('history:buildAll', async () => {
+    const settings = await loadSettings()
+    const count = await buildAllConversationHistories({
+      endpoint: settings.ollamaEndpoint,
+      model: settings.ollamaModel,
+    })
+    return { ok: true, count }
+  })
+
+  ipcMain.handle('history:searchTopic', async (_event, contactKey: string, topic: string) => {
+    const results = await searchHistoryForTopic(contactKey, topic)
+    return results.map(r => ({
+      threadId: r.thread.id,
+      date: r.thread.date,
+      relevance: r.relevance,
+      summary: r.thread.summary,
+    }))
+  })
+
+  ipcMain.handle('history:getRecent', async (_event, contactKey: string, limit?: number) => {
+    const threads = await getRecentThreads(contactKey, limit ?? 5)
+    return threads.map(t => ({
+      id: t.id,
+      date: t.date,
+      topics: t.topics,
+      summary: t.summary,
+      emotionalTone: t.emotionalTone,
+    }))
+  })
+
+  ipcMain.handle('history:getUnresolved', async (_event, contactKey: string) => {
+    const unresolved = await getUnresolvedTopics(contactKey)
+    return unresolved
+  })
+
+  // === Context-Aware Generation ===
+  ipcMain.handle('context:retrieve', async (_event, contactKey: string, topic?: string) => {
+    const context = await retrieveContext(contactKey, topic)
+    return {
+      contactKey: context.contactKey,
+      topic: context.topic,
+      hasProfile: !!context.relationshipProfile,
+      relationshipType: context.relationshipProfile?.relationshipType,
+      recentThreadCount: context.recentThreads.length,
+      topicAlreadyDiscussed: context.topicAlreadyDiscussed,
+      unresolvedCount: context.unresolvedTopics.length,
+    }
+  })
+
+  ipcMain.handle('context:generate', async (_event, input: {
+    contactKey: string
+    userRequest: string
+    topic?: string
+  }) => {
+    try {
+      const result = await generateContextAwareMessage({
+        contactKey: input.contactKey,
+        userRequest: input.userRequest,
+        topic: input.topic,
+      })
+      return { ok: true, text: result.text, model: result.model, contextUsed: result.contextUsed }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      return { ok: false, error: message }
+    }
+  })
+
+  // === Recommendations ===
+  ipcMain.handle('recommendations:generate', async () => {
+    try {
+      const result = await generateRecommendations()
+      return { ok: true, ...result }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      return { ok: false, error: message }
+    }
+  })
+
+  // === Insights ===
+  ipcMain.handle('insights:generate', async () => {
+    try {
+      const dashboard = await generateInsightsDashboard()
+      return { ok: true, dashboard }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      return { ok: false, error: message }
+    }
+  })
+
+  // === Knowledge Store ===
+  ipcMain.handle('knowledge:getStore', async () => {
+    try {
+      const store = await loadKnowledgeStore()
+      return {
+        ok: true,
+        entityCount: store.entities.length,
+        relationCount: store.relations.length,
+        lastUpdated: store.lastUpdated,
+        entities: store.entities.slice(0, 50), // Return first 50 for preview
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      return { ok: false, error: message }
+    }
+  })
+
+  ipcMain.handle('knowledge:extract', async () => {
+    try {
+      const timeline = await loadIdentityTimeline()
+      if (!timeline || timeline.events.length === 0) {
+        return { ok: false, error: 'No timeline events to extract from' }
+      }
+
+      const store = await loadKnowledgeStore()
+      const { entities, relations, stats } = extractEntitiesFromTimeline(timeline.events, {
+        limit: 5000,
+        minConfidence: 0.6,
+      })
+
+      // Merge with existing
+      const mergedEntities = mergeEntities(store.entities, entities)
+      store.entities = mergedEntities
+      store.relations.push(...relations)
+
+      // Rebuild indexes
+      rebuildIndexes(store)
+
+      await saveKnowledgeStore(store)
+
+      return {
+        ok: true,
+        extracted: stats.extracted,
+        processed: stats.processed,
+        totalEntities: store.entities.length,
+        totalRelations: store.relations.length,
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      return { ok: false, error: message }
+    }
+  })
+
+  ipcMain.handle('knowledge:query', async (_event, query: string) => {
+    try {
+      const store = await loadKnowledgeStore()
+      const result = queryKnowledge(store, query)
+      return {
+        ok: true,
+        found: result.found,
+        answer: result.answer,
+        confidence: result.confidence,
+        entities: result.entities,
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      return { ok: false, error: message }
+    }
+  })
+
+  ipcMain.handle('knowledge:addEntity', async (_event, entity: {
+    category: string
+    name: string
+    value?: string
+    aliases?: string[]
+  }) => {
+    try {
+      const store = await loadKnowledgeStore()
+      const { upsertEntity } = await import('./knowledgeStore.js')
+      const newEntity = upsertEntity(store, {
+        category: entity.category as any,
+        name: entity.name,
+        value: entity.value,
+        aliases: entity.aliases || [],
+        source: {
+          type: 'message',
+          sourceId: 'manual',
+          text: 'Manually added by user',
+          timestamp: new Date().toISOString(),
+        },
+        confidence: 1.0,
+      })
+      rebuildIndexes(store)
+      await saveKnowledgeStore(store)
+      return { ok: true, entity: newEntity }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      return { ok: false, error: message }
+    }
+  })
+
   ipcMain.handle(
     'writeAgent:generate',
     async (
@@ -1581,9 +2162,21 @@ function registerIpcHandlers() {
       }
 
       try {
-        const health = await checkGeminiHealth()
-        if (!health.ok) {
-          throw new Error(health.message ?? 'Gemini is not configured.')
+        // Check preferred provider for writing
+        const preferredProvider = await getPreferredProvider()
+        const useClaude = preferredProvider === 'claude'
+        
+        // For Gemini, check health. For Claude, check availability.
+        if (useClaude) {
+          const claudeAvailable = await isClaudeAvailable()
+          if (!claudeAvailable) {
+            throw new Error('Claude is selected but API key is not configured. Add your Anthropic API key in Settings.')
+          }
+        } else {
+          const health = await checkGeminiHealth()
+          if (!health.ok) {
+            throw new Error(health.message ?? 'Gemini is not configured.')
+          }
         }
 
         const voiceProfile = await loadVoiceProfile()
@@ -1714,30 +2307,65 @@ function registerIpcHandlers() {
           contactProfile, // Only loaded when contactName was specified
         })
 
-        const geminiModel = getGeminiModel(model)
         const timeoutMs =
           Number.isFinite(GEMINI_STREAM_TIMEOUT_MS) && GEMINI_STREAM_TIMEOUT_MS > 0
             ? GEMINI_STREAM_TIMEOUT_MS
             : 120_000
 
-        const streamedText = await withTimeout(
-          (async () => {
-            let text = ''
-            const result = await geminiModel.generateContentStream(prompt)
-            for await (const chunk of result.stream) {
-              const piece = chunk.text()
-              if (!piece) continue
-              text += piece
-              sendChunk({ chunk: piece, text })
-            }
-            return text
-          })(),
-          timeoutMs,
-          'Gemini write stream',
-        )
+        let streamedText: string
+        let usedModel: string
 
-        sendDone({ text: streamedText, model })
-        return { text: streamedText, model }
+        if (useClaude) {
+          // Use Claude for writing
+          const claudeResult = await withTimeout(
+            (async () => {
+              const anthropicKey = await getAnthropicApiKey()
+              if (!anthropicKey) throw new Error('Claude API key not configured')
+              const anthropic = new Anthropic({ apiKey: anthropicKey })
+              let text = ''
+              const stream = await anthropic.messages.stream({
+                model: 'claude-sonnet-4-20250514',
+                max_tokens: 4096,
+                messages: [{ role: 'user', content: prompt }],
+              })
+              for await (const event of stream) {
+                if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+                  const piece = event.delta.text
+                  if (!piece) continue
+                  text += piece
+                  sendChunk({ chunk: piece, text })
+                }
+              }
+              return text
+            })(),
+            timeoutMs,
+            'Claude write stream',
+          )
+          streamedText = claudeResult
+          usedModel = 'claude-sonnet-4-20250514'
+        } else {
+          // Use Gemini for writing
+          const geminiModel = getGeminiModel(model)
+          streamedText = await withTimeout(
+            (async () => {
+              let text = ''
+              const result = await geminiModel.generateContentStream(prompt)
+              for await (const chunk of result.stream) {
+                const piece = chunk.text()
+                if (!piece) continue
+                text += piece
+                sendChunk({ chunk: piece, text })
+              }
+              return text
+            })(),
+            timeoutMs,
+            'Gemini write stream',
+          )
+          usedModel = model
+        }
+
+        sendDone({ text: streamedText, model: usedModel })
+        return { text: streamedText, model: usedModel }
       } catch (e) {
         const details = e instanceof Error ? e.message : String(e)
         sendError({ error: details })
@@ -1750,20 +2378,76 @@ function registerIpcHandlers() {
     'twin:askGemini',
     async (
       _event,
-      input: string | { question: string; timeWindowDays?: number; styleLine?: string; cutoffDateIso?: string },
+      input:
+        | string
+        | {
+            question: string
+            timeWindowDays?: number
+            styleLine?: string
+            cutoffDateIso?: string
+            sourceLocks?: {
+              includeReddit?: boolean
+              includeSms?: boolean
+              includeGmail?: boolean
+              includeInstagram?: boolean
+              includeFacebook?: boolean
+              includeDiscord?: boolean
+              includeTelegram?: boolean
+              includeWhatsApp?: boolean
+              includeTwitter?: boolean
+              includeTikTok?: boolean
+              includeYouTube?: boolean
+              includeGoogleVoice?: boolean
+              includeChrome?: boolean
+              includeDiscover?: boolean
+              includeSocialCsv?: boolean
+              includeLlmChat?: boolean
+            }
+          },
     ) => {
       const question = typeof input === 'string' ? input : input.question
       const timeWindowDays = typeof input === 'string' ? undefined : input.timeWindowDays
       const styleLine = typeof input === 'string' ? undefined : input.styleLine
       const cutoffDateIso = typeof input === 'string' ? undefined : input.cutoffDateIso
       const isWriteLikeMe = typeof input !== 'string' && typeof input.styleLine === 'string'
+      const sourceLocks = typeof input === 'string' ? undefined : input.sourceLocks
 
       const voiceProfile = await loadVoiceProfile()
       const identityProfile = await loadIdentityLearningProfile()
       const identityTimeline = await loadIdentityTimeline()
       const dataset = await loadDatasetFromDisk()
 
+      // Load knowledge store for personal fact queries
+      let knowledgeStore: PersonalKnowledgeStore | null = null
+      try {
+        knowledgeStore = await loadKnowledgeStore()
+      } catch (e) {
+        console.error('[KnowledgeStore] Failed to load:', e)
+      }
+
       const q = (question ?? '').trim().toLowerCase()
+
+      // === KNOWLEDGE STORE SHORT-CIRCUIT ===
+      // Check if this is a personal fact query that can be answered from structured knowledge
+      // This handles queries like "What's my cat's name?" without needing text search
+      if (!isWriteLikeMe && knowledgeStore) {
+        const knowledgeResult = queryKnowledge(knowledgeStore, question ?? '')
+        if (knowledgeResult.found && knowledgeResult.confidence >= 0.7 && knowledgeResult.answer) {
+          console.log('[KnowledgeStore] Answered from knowledge store:', knowledgeResult.answer)
+          return {
+            answer: knowledgeResult.answer,
+            sources: knowledgeResult.entities.map((e) => ({
+              kind: 'comment' as const,
+              id: e.id,
+              subreddit: null,
+              createdAt: e.source.timestamp,
+              permalink: null,
+              snippet: `From ${e.source.sourceId}: ${e.source.text.slice(0, 100)}`,
+              score: Math.round(e.confidence * 100),
+            })),
+          }
+        }
+      }
       const asksLexicalStats = /\b(common|commonly|frequent|most used|use most|words?|phrases?|sayings?|terms?)\b/.test(q)
       const quotedPhrase = (() => {
         const m = (question ?? '').match(/"([^"]{2,120})"/)
@@ -1813,7 +2497,27 @@ function registerIpcHandlers() {
       }
 
       const identityContextBlock = (() => {
-        const events = (identityTimeline?.events ?? []).filter((e) => withinWindow(e.createdAt))
+        const allowedIdentitySources = new Set<string>([
+          ...(sourceLocks?.includeSms === false ? [] : ['sms']),
+          ...(sourceLocks?.includeGmail === false ? [] : ['gmail']),
+          ...(sourceLocks?.includeInstagram === false ? [] : ['instagram']),
+          ...(sourceLocks?.includeFacebook === false ? [] : ['facebook']),
+          ...(sourceLocks?.includeDiscord === false ? [] : ['discord']),
+          ...(sourceLocks?.includeTelegram === false ? [] : ['telegram']),
+          ...(sourceLocks?.includeWhatsApp === false ? [] : ['whatsapp']),
+          ...(sourceLocks?.includeTwitter === false ? [] : ['twitter']),
+          ...(sourceLocks?.includeTikTok === false ? [] : ['tiktok']),
+          ...(sourceLocks?.includeYouTube === false ? [] : ['youtube']),
+          ...(sourceLocks?.includeGoogleVoice === false ? [] : ['google_voice']),
+          ...(sourceLocks?.includeChrome === false ? [] : ['chrome']),
+          ...(sourceLocks?.includeDiscover === false ? [] : ['discover']),
+          ...(sourceLocks?.includeSocialCsv === false ? [] : ['social_csv']),
+          ...(sourceLocks?.includeLlmChat === false ? [] : ['llm_chat']),
+        ])
+
+        const events = (identityTimeline?.events ?? [])
+          .filter((e) => withinWindow(e.createdAt))
+          .filter((e) => allowedIdentitySources.has(e.source))
         const bySource: Record<string, number> = {}
         for (const e of events) bySource[e.source] = (bySource[e.source] ?? 0) + 1
 
@@ -1931,7 +2635,10 @@ ${recentVoice || '(none)'}`
       })()
 
       // Deterministic SMS queries (avoid LLM hallucinations for lookup-style questions)
-      const smsEvents = (identityTimeline?.events ?? []).filter((e) => e.source === 'sms').filter((e) => withinWindow(e.createdAt))
+      const smsEvents = (identityTimeline?.events ?? [])
+        .filter((e) => e.source === 'sms')
+        .filter((e) => (sourceLocks?.includeSms === false ? false : true))
+        .filter((e) => withinWindow(e.createdAt))
 
       const normalizePerson = (s: string) =>
         s
@@ -2706,7 +3413,7 @@ Provide:
           return text.slice(start, end).replace(/\s+/g, ' ').trim()
         }
 
-        for (const c of dataset.comments) {
+        if (sourceLocks?.includeReddit !== false) for (const c of dataset.comments) {
           if (!withinWindow(c.createdAt)) continue
           const text = c.body ?? ''
           let localCount = 0
@@ -2732,7 +3439,7 @@ Provide:
           }
         }
 
-        for (const p of dataset.posts) {
+        if (sourceLocks?.includeReddit !== false) for (const p of dataset.posts) {
           if (!withinWindow(p.createdAt)) continue
           const text = `${p.title ?? ''}\n${p.body ?? ''}`
           let localCount = 0
@@ -2903,27 +3610,23 @@ Provide:
 
       // 1. Retrieve relevant context via local search + time window
       const contextResults = await (async () => {
-        if (!dataset) {
-          return []
-        }
+        // We can still retrieve from identity timeline sources even if Reddit isn't imported.
+        // Reddit-only retrieval is gated below on both dataset availability and source locks.
 
         // If a Time Machine cutoff is provided, apply it here.
 
-        if (isWriteLikeMe && voiceProfile) {
-          const examples = voiceProfile.representativeExamples ?? []
-          const high = voiceProfile.highEngagementExamples ?? []
-          const picked = [...examples.slice(0, 8), ...high.slice(0, 2)].slice(0, 10)
-
-          return picked
-            .filter((t) => typeof t === 'string' && t.trim().length > 0)
-            .map((t, idx) => ({
-              kind: 'comment' as const,
-              id: `voice-example-${idx}`,
-              subreddit: null,
-              createdAt: null,
-              permalink: null,
-              snippet: t.trim().slice(0, 700),
-            }))
+        if (isWriteLikeMe) {
+          // Use full personal context summary instead of sparse voice examples
+          const { generatePersonalContextSummary } = await import('./ai/insightsGenerator.js')
+          const personalContext = await generatePersonalContextSummary()
+          return [{
+            kind: 'comment' as const,
+            id: 'personal-context',
+            subreddit: null,
+            createdAt: null,
+            permalink: null,
+            snippet: personalContext,
+          }]
         }
 
         if (isWriteLikeMe && !voiceProfile) {
@@ -2931,10 +3634,76 @@ Provide:
           return []
         }
 
-        const q = (question ?? '').trim().toLowerCase()
+        const rawQuestion = (question ?? '').trim()
+        const q = rawQuestion.toLowerCase()
         if (q.length < 2) return []
 
-        const limit = 6
+        // Detect explicit keyword/term searches and make them STRICT.
+        // Example: "show me all conversations mentioning bus" should only return results that contain "bus".
+        function extractStrictSearchTerm(input: string): string | null {
+          const s = (input ?? '').trim()
+          if (!s) return null
+
+          // Prefer explicit quotes
+          const quoted = s.match(/"([^\n\r\t\"]{1,160})"/)
+          if (quoted?.[1]) return quoted[1].trim().toLowerCase()
+
+          // Common keyword-search phrasings
+          const patterns: RegExp[] = [
+            /\bshow\s+me\s+all\s+(?:my\s+)?(?:conversations?|messages|texts|comments|posts|emails?)\s+(?:that\s+)?(?:mention|mentions|mentioning|containing|contains|with)\s+(.+?)\s*$/i,
+            /\b(?:mention|mentions|mentioning|containing|contains|with)\s+(.+?)\s*$/i,
+          ]
+          for (const p of patterns) {
+            const m = s.match(p)
+            if (!m?.[1]) continue
+            const candidate = m[1].trim().replace(/[.?!\s]+$/g, '')
+            if (!candidate) continue
+            if (candidate.length < 2) continue
+
+            // If user typed extra follow-up after the keyword, keep only the first token/phrase.
+            // Examples:
+            // - bus... are you sure -> bus
+            // - bus please -> bus
+            // - bus in gmail -> bus
+            const firstChunk = candidate
+              .split(/\s+(?:please|plz|thanks|thx|in|on|from|across|all|every|any|and|or|but|are|you|sure|\?|\.|!|,)\b/i)[0]
+              ?.trim()
+            const firstToken = (firstChunk || candidate).split(/\s+/)[0]?.trim()
+            const picked = (firstToken || candidate).trim()
+            if (picked.length < 2) continue
+
+            return picked.toLowerCase()
+          }
+
+          // Fallback: if the prompt looks like a search request but didn't match the patterns,
+          // try to extract a single meaningful keyword.
+          // This avoids cases like "hit for messages with bus in them" turning into tokens
+          // like [hit,messages,them] and returning 0 strict hits.
+          if (/\b(show|find|search|look\s*up|mentions?|mentioning|containing|contains|with|hit)\b/i.test(s)) {
+            const stop = new Set([
+              'the','a','an','and','or','but','if','then','else','when','while','for','to','of','in','on','at','by','with','from',
+              'is','are','was','were','be','been','being','i','me','my','mine','you','your','yours','we','our','ours','they','their','theirs',
+              'it','its','this','that','these','those','as','so','not','no','yes','do','does','did','doing','done','have','has','had','having',
+              'can','could','would','should','will','just','like','really','very','im','ive','id','dont','cant','wont','isnt','arent','wasnt','werent',
+              'what','which','who','whom','why','how','about','tell','show','give','find','any','anything',
+            ])
+            const generic = new Set([
+              'message','messages','conversation','conversations','text','texts','comment','comments','post','posts','email','emails',
+              'results','hits','hit','data','instagram','facebook','sms','gmail',
+            ])
+            const tokens = words(s)
+              .map((t) => t.toLowerCase())
+              .filter((t) => t.length >= 2 && !stop.has(t) && !generic.has(t))
+            const uniq = Array.from(new Set(tokens))
+            if (uniq.length === 1) return uniq[0]
+          }
+
+          return null
+        }
+
+        const strictTerm = extractStrictSearchTerm(rawQuestion)
+
+        const limit = strictTerm ? 50 : 6
         const stopwords = new Set([
           'the','a','an','and','or','but','if','then','else','when','while','for','to','of','in','on','at','by','with','from',
           'is','are','was','were','be','been','being','i','me','my','mine','you','your','yours','we','our','ours','they','their','theirs',
@@ -2945,10 +3714,18 @@ Provide:
         const queryTokens = Array.from(new Set(words(q).filter((w) => w.length >= 3 && !stopwords.has(w))))
         const asksLexicalStats = /\b(common|commonly|frequent|most used|use most|words?|phrases?|sayings?|terms?)\b/.test(q)
 
-        function makeSnippet(text: string, idx: number) {
+        function makeSnippet(text: string, idx: number, matchLen = 0) {
           const start = Math.max(0, idx - 80)
           const end = Math.min(text.length, idx + 160)
-          return text.slice(start, end).replace(/\s+/g, ' ').trim()
+          const slice = text.slice(start, end)
+          if (matchLen > 0) {
+            const localIdx = Math.max(0, Math.min(slice.length, idx - start))
+            const a = slice.slice(0, localIdx)
+            const b = slice.slice(localIdx, Math.min(slice.length, localIdx + matchLen))
+            const c = slice.slice(Math.min(slice.length, localIdx + matchLen))
+            return `${a}<<${b}>>${c}`.replace(/\s+/g, ' ').trim()
+          }
+          return slice.replace(/\s+/g, ' ').trim()
         }
 
         const results: RedditSearchResult[] = []
@@ -2966,86 +3743,248 @@ Provide:
           }
         > = []
 
-        for (const c of dataset.comments) {
-          if (!withinWindow(c.createdAt)) continue
-          const raw = c.body ?? ''
-          const body = raw.toLowerCase()
-          const fullHit = body.indexOf(q)
-          const tokenHits = queryTokens.reduce((acc, t) => acc + (body.includes(t) ? 1 : 0), 0)
-          if (fullHit === -1 && tokenHits === 0) continue
-          const score = (fullHit >= 0 ? 6 : 0) + tokenHits * 3 + Math.max(0, c.score ?? 0) * 0.01
-          const hitIdx = fullHit >= 0 ? fullHit : queryTokens.length > 0 ? body.indexOf(queryTokens[0]) : 0
-          scored.push({
-            kind: 'comment',
-            id: c.id,
-            subreddit: c.subreddit,
-            createdAt: c.createdAt,
-            permalink: c.permalink,
-            text: raw,
-            score,
-            hitIdx: Math.max(0, hitIdx),
-          })
+        const escapeRegExp = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const isSingleWord = (v: string) => /^[a-z0-9]+$/i.test(v)
+
+        const findMatch = (
+          haystackLower: string,
+          needle: string | null,
+        ): { idx: number; len: number } | null => {
+          if (!needle) return null
+          if (isSingleWord(needle)) {
+            const rx = new RegExp(`\\b${escapeRegExp(needle)}\\b`, 'i')
+            const m = rx.exec(haystackLower)
+            if (!m || typeof m.index !== 'number') return null
+            return { idx: m.index, len: m[0].length }
+          }
+
+          const idx = haystackLower.indexOf(needle)
+          if (idx === -1) return null
+          return { idx, len: needle.length }
         }
 
-        for (const p of dataset.posts) {
-          if (!withinWindow(p.createdAt)) continue
-          const text = `${p.title ?? ''}\n${p.body ?? ''}`
-          const lower = text.toLowerCase()
-          const fullHit = lower.indexOf(q)
-          const tokenHits = queryTokens.reduce((acc, t) => acc + (lower.includes(t) ? 1 : 0), 0)
-          if (fullHit === -1 && tokenHits === 0) continue
-          const score = (fullHit >= 0 ? 6 : 0) + tokenHits * 3 + Math.max(0, p.score ?? 0) * 0.01
-          const hitIdx = fullHit >= 0 ? fullHit : queryTokens.length > 0 ? lower.indexOf(queryTokens[0]) : 0
-          scored.push({
-            kind: 'post',
-            id: p.id,
-            subreddit: p.subreddit,
-            createdAt: p.createdAt,
-            permalink: p.permalink,
-            title: p.title,
-            text,
-            score,
-            hitIdx: Math.max(0, hitIdx),
-          })
+        const otherScored: Array<{
+          id: string
+          createdAt: string | null
+          source: string
+          channel: string | null
+          text: string
+          score: number
+          hitIdx: number
+          hitLen: number
+        }> = []
+
+        // Reddit comments/posts
+        if (sourceLocks?.includeReddit !== false && dataset) {
+          for (const c of dataset.comments) {
+            if (!withinWindow(c.createdAt)) continue
+            const raw = c.body ?? ''
+            const body = raw.toLowerCase()
+            const strictMatch = strictTerm ? findMatch(body, strictTerm) : null
+            const fullHit = strictTerm ? -1 : body.indexOf(q)
+            const tokenHits = strictTerm
+              ? 0
+              : queryTokens.reduce((acc, t) => acc + (body.includes(t) ? 1 : 0), 0)
+            if (strictTerm) {
+              if (!strictMatch) continue
+            } else {
+              if (fullHit === -1 && tokenHits === 0) continue
+            }
+            const score =
+              (strictMatch ? 10 : 0) +
+              (fullHit >= 0 ? 6 : 0) +
+              tokenHits * 3 +
+              Math.max(0, c.score ?? 0) * 0.01
+            const hitIdx = strictMatch
+              ? strictMatch.idx
+              : fullHit >= 0
+                ? fullHit
+                : queryTokens.length > 0
+                  ? body.indexOf(queryTokens[0])
+                  : 0
+            const hitLen = strictMatch ? strictMatch.len : 0
+            scored.push({
+              kind: 'comment',
+              id: c.id,
+              subreddit: c.subreddit,
+              createdAt: c.createdAt,
+              permalink: c.permalink,
+              text: raw,
+              score,
+              hitIdx: Math.max(0, hitIdx),
+            })
+            // Store highlight length for snippet rendering via parallel array key
+            otherScored.push({
+              id: `reddit-comment-${c.id}`,
+              createdAt: c.createdAt,
+              source: 'reddit',
+              channel: c.subreddit,
+              text: raw,
+              score,
+              hitIdx: Math.max(0, hitIdx),
+              hitLen,
+            })
+          }
+
+          for (const p of dataset.posts) {
+            if (!withinWindow(p.createdAt)) continue
+            const text = `${p.title ?? ''}\n${p.body ?? ''}`
+            const lower = text.toLowerCase()
+            const strictMatch = strictTerm ? findMatch(lower, strictTerm) : null
+            const fullHit = strictTerm ? -1 : lower.indexOf(q)
+            const tokenHits = strictTerm
+              ? 0
+              : queryTokens.reduce((acc, t) => acc + (lower.includes(t) ? 1 : 0), 0)
+            if (strictTerm) {
+              if (!strictMatch) continue
+            } else {
+              if (fullHit === -1 && tokenHits === 0) continue
+            }
+            const score =
+              (strictMatch ? 10 : 0) +
+              (fullHit >= 0 ? 6 : 0) +
+              tokenHits * 3 +
+              Math.max(0, p.score ?? 0) * 0.01
+            const hitIdx = strictMatch
+              ? strictMatch.idx
+              : fullHit >= 0
+                ? fullHit
+                : queryTokens.length > 0
+                  ? lower.indexOf(queryTokens[0])
+                  : 0
+            const hitLen = strictMatch ? strictMatch.len : 0
+            scored.push({
+              kind: 'post',
+              id: p.id,
+              subreddit: p.subreddit,
+              createdAt: p.createdAt,
+              permalink: p.permalink,
+              title: p.title,
+              text,
+              score,
+              hitIdx: Math.max(0, hitIdx),
+            })
+            otherScored.push({
+              id: `reddit-post-${p.id}`,
+              createdAt: p.createdAt,
+              source: 'reddit',
+              channel: p.subreddit,
+              text,
+              score,
+              hitIdx: Math.max(0, hitIdx),
+              hitLen,
+            })
+          }
         }
 
-        // ALSO SEARCH SMS MESSAGES (was missing!)
-        // This is why queries like "Boons" weren't being found
+        // SMS
         for (const e of smsEvents) {
           if (!withinWindow(e.createdAt)) continue
           const text = (e.text ?? '').trim()
           if (!text) continue
           const lower = text.toLowerCase()
-          const fullHit = lower.indexOf(q)
-          const tokenHits = queryTokens.reduce((acc, t) => acc + (lower.includes(t) ? 1 : 0), 0)
-          if (fullHit === -1 && tokenHits === 0) continue
-          const score = (fullHit >= 0 ? 8 : 0) + tokenHits * 4 // Boost SMS matches
-          const hitIdx = fullHit >= 0 ? fullHit : queryTokens.length > 0 ? lower.indexOf(queryTokens[0]) : 0
+          const strictMatch = strictTerm ? findMatch(lower, strictTerm) : null
+          const fullHit = strictTerm ? -1 : lower.indexOf(q)
+          const tokenHits = strictTerm
+            ? 0
+            : queryTokens.reduce((acc, t) => acc + (lower.includes(t) ? 1 : 0), 0)
+          if (strictTerm) {
+            if (!strictMatch) continue
+          } else {
+            if (fullHit === -1 && tokenHits === 0) continue
+          }
+          const score = (strictMatch ? 12 : 0) + (fullHit >= 0 ? 8 : 0) + tokenHits * 4
+          const hitIdx = strictMatch
+            ? strictMatch.idx
+            : fullHit >= 0
+              ? fullHit
+              : queryTokens.length > 0
+                ? lower.indexOf(queryTokens[0])
+                : 0
+          const hitLen = strictMatch ? strictMatch.len : 0
           const fromMe = e.metadata?.isUserMessage ? 'Me' : 'Them'
           const participants = (e.participants ?? []).filter(Boolean).join(', ')
-          results.push({
-            kind: 'comment', // Use 'comment' kind for SMS too
+          otherScored.push({
             id: `sms-${e.createdAt ?? Date.now()}`,
-            subreddit: null,
             createdAt: e.createdAt,
-            permalink: null,
-            snippet: `[SMS ${fromMe} to ${participants}] ${makeSnippet(text, Math.max(0, hitIdx))}`,
+            source: `SMS ${fromMe} to ${participants}`,
+            channel: null,
+            text,
             score,
+            hitIdx: Math.max(0, hitIdx),
+            hitLen,
           })
         }
 
-        scored
+        // Other identity sources (gmail/instagram/facebook/etc)
+        const identityEvents = (identityTimeline?.events ?? [])
+          .filter((e) => withinWindow(e.createdAt))
+          .filter((e) => {
+            if (e.source === 'sms') return false
+            if (e.source === 'gmail') return sourceLocks?.includeGmail !== false
+            if (e.source === 'instagram') return sourceLocks?.includeInstagram !== false
+            if (e.source === 'facebook') return sourceLocks?.includeFacebook !== false
+            if (e.source === 'discord') return sourceLocks?.includeDiscord !== false
+            if (e.source === 'telegram') return sourceLocks?.includeTelegram !== false
+            if (e.source === 'whatsapp') return sourceLocks?.includeWhatsApp !== false
+            if (e.source === 'twitter') return sourceLocks?.includeTwitter !== false
+            if (e.source === 'tiktok') return sourceLocks?.includeTikTok !== false
+            if (e.source === 'youtube') return sourceLocks?.includeYouTube !== false
+            if (e.source === 'google_voice') return sourceLocks?.includeGoogleVoice !== false
+            if (e.source === 'chrome') return sourceLocks?.includeChrome !== false
+            if (e.source === 'discover') return sourceLocks?.includeDiscover !== false
+            if (e.source === 'social_csv') return sourceLocks?.includeSocialCsv !== false
+            if (e.source === 'llm_chat') return sourceLocks?.includeLlmChat !== false
+            return true
+          })
+
+        for (const e of identityEvents) {
+          const text = (e.text ?? '').trim()
+          if (!text) continue
+          const lower = text.toLowerCase()
+          const strictMatch = strictTerm ? findMatch(lower, strictTerm) : null
+          const fullHit = strictTerm ? -1 : lower.indexOf(q)
+          const tokenHits = strictTerm ? 0 : queryTokens.reduce((acc, t) => acc + (lower.includes(t) ? 1 : 0), 0)
+          if (strictTerm) {
+            if (!strictMatch) continue
+          } else {
+            if (fullHit === -1 && tokenHits === 0) continue
+          }
+          const score = (strictMatch ? 11 : 0) + (fullHit >= 0 ? 7 : 0) + tokenHits * 3
+          const hitIdx = strictMatch
+            ? strictMatch.idx
+            : fullHit >= 0
+              ? fullHit
+              : queryTokens.length > 0
+                ? lower.indexOf(queryTokens[0])
+                : 0
+          const hitLen = strictMatch ? strictMatch.len : 0
+          const channel = e.channel ? `${e.channel}` : null
+          otherScored.push({
+            id: `${e.source}-${e.createdAt ?? Date.now()}`,
+            createdAt: e.createdAt,
+            source: e.source,
+            channel,
+            text,
+            score,
+            hitIdx: Math.max(0, hitIdx),
+            hitLen,
+          })
+        }
+
+        // Build final ordered results with correct highlighting
+        otherScored
           .sort((a, b) => b.score - a.score)
           .slice(0, limit)
           .forEach((s) => {
+            const ch = s.channel ? ` (${s.channel})` : ''
             results.push({
-              kind: s.kind,
+              kind: 'comment' as const,
               id: s.id,
-              subreddit: s.subreddit,
+              subreddit: null,
               createdAt: s.createdAt,
-              permalink: s.permalink,
-              title: s.title,
-              snippet: makeSnippet(s.text, s.hitIdx),
+              permalink: null,
+              snippet: `[${s.source}${ch}] ${makeSnippet(s.text, s.hitIdx, s.hitLen)}`,
               score: s.score,
             })
           })
@@ -3084,12 +4023,44 @@ Provide:
 
       const sources = contextResults
 
+      // STRICT SEARCH: if the user asked for explicit keyword/term matches and none exist,
+      // return a clean "No results found" instead of LLM fallback + random sources.
+      const strictTermFromQuestion = (() => {
+        const rawQuestion = (question ?? '').trim()
+        const quoted = rawQuestion.match(/"([^\n\r\t\"]{1,160})"/)
+        if (quoted?.[1]) return quoted[1].trim().toLowerCase()
+
+        const patterns: RegExp[] = [
+          /\bshow\s+me\s+all\s+(?:my\s+)?(?:conversations?|messages|texts|comments|posts|emails?)\s+(?:that\s+)?(?:mention|mentions|mentioning|containing|contains|with)\s+(.+?)\s*$/i,
+          /\b(?:mention|mentions|mentioning|containing|contains|with)\s+(.+?)\s*$/i,
+        ]
+        for (const p of patterns) {
+          const m = rawQuestion.match(p)
+          if (!m?.[1]) continue
+          const candidate = m[1].trim().replace(/[.?!\s]+$/g, '')
+          if (!candidate || candidate.length < 2) continue
+          const firstChunk = candidate
+            .split(/\s+(?:please|plz|thanks|thx|in|on|from|across|all|every|any|and|or|but|are|you|sure|\?|\.|!|,)\b/i)[0]
+            ?.trim()
+          const firstToken = (firstChunk || candidate).split(/\s+/)[0]?.trim()
+          const picked = (firstToken || candidate).trim()
+          if (picked.length < 2) continue
+          return picked.toLowerCase()
+        }
+
+        return null
+      })()
+
       if (sources.length === 0) {
         if (isWriteLikeMe) {
           return {
             answer: 'Your voice profile isn’t ready yet. Re-import your Reddit export to generate it, then try again.',
             sources: [],
           }
+        }
+
+        if (strictTermFromQuestion) {
+          return { answer: `No results found for "${strictTermFromQuestion}".`, sources: [] }
         }
 
         const profileSummary = [
@@ -3146,7 +4117,10 @@ ${question}`
       const prompt = isWriteLikeMe
         ? `You are an AI writing assistant.
 Your job is to write in the user's voice.
-You will be given a cached writing-style analysis plus real writing samples from the user. Use both.
+You will be given a comprehensive personal context summary synthesized from ALL of their imported data (SMS, Instagram, Discord, etc.) plus their writing style analysis.
+
+COMPREHENSIVE PERSONAL CONTEXT (synthesized from ALL imported messages):
+${contextText}
 
 WRITING STYLE ANALYSIS:
 - Average comment length: ${voiceProfile?.avgLength != null ? Math.round(voiceProfile.avgLength) : 'unknown'} words
@@ -3155,11 +4129,14 @@ WRITING STYLE ANALYSIS:
 - Tone scores (0-1): casual ${voiceProfile?.toneScores?.casual?.toFixed?.(2) ?? 'n/a'}, formal ${voiceProfile?.toneScores?.formal?.toFixed?.(2) ?? 'n/a'}, humorous ${voiceProfile?.toneScores?.humorous?.toFixed?.(2) ?? 'n/a'}, serious ${voiceProfile?.toneScores?.serious?.toFixed?.(2) ?? 'n/a'}
 - Punctuation habits: exclamations/comment ${voiceProfile?.punctuationStyle?.exclamationsPerComment?.toFixed?.(2) ?? 'n/a'}, ellipses/comment ${voiceProfile?.punctuationStyle?.ellipsesPerComment?.toFixed?.(2) ?? 'n/a'}
 
-COMMON PHRASES:
-${(voiceProfile?.commonPhrases ?? []).slice(0, 10).map((p) => `- ${p.phrase}`).join('\n')}
+SIGNATURE PATTERNS (use these in your writing):
+Common phrases: ${(voiceProfile?.commonPhrases ?? []).slice(0, 15).map((p) => `"${p.phrase}"`).join(', ')}
+Signature words: ${(voiceProfile?.signatureWords ?? []).slice(0, 20).map((w) => w.word).join(', ')}
+How they start messages: ${(voiceProfile?.starterPhrases ?? []).slice(0, 8).map((p) => `"${p.phrase}"`).join(', ')}
+How they end messages: ${(voiceProfile?.closingPhrases ?? []).slice(0, 8).map((p) => `"${p.phrase}"`).join(', ')}
 
-EXAMPLES OF THEIR ACTUAL WRITING:
-${contextText}
+REPRESENTATIVE EXAMPLES OF THEIR WRITING:
+${(voiceProfile?.representativeExamples ?? []).slice(0, 5).map((ex, i) => `Example ${i + 1}: ${ex}`).join('\n\n')}
 
 ${identityContextBlock}
 
@@ -3173,6 +4150,8 @@ RULES:
 - Execute the request directly and output only the requested content.
 - Do not comment on the request itself. No preface, pep talk, critique, or "my take" framing.
 - Start immediately with the answer body.
+- Use the comprehensive personal context to include specific names, places, topics, and patterns that appear in their life.
+- Match their authentic voice, style, and tone.
 
 Write in their authentic voice, adjusted for the personality settings above.`
         : `${buildQueryChatPrompt(
@@ -3204,6 +4183,35 @@ ${contextText}
         const trimmed = answer.trim()
         console.log('[Gemini] Received answer:', trimmed.slice(0, 200) + '...')
         console.log('[Gemini] Duration ms:', Date.now() - startedAt)
+
+        // Auto-extract entities from user's question (facts they state)
+        void (async () => {
+          try {
+            const { extractEntitiesFromText } = await import('./entityExtractor.js')
+            const { loadKnowledgeStore, saveKnowledgeStore, rebuildIndexes, upsertEntity } = await import('./knowledgeStore.js')
+            const source = {
+              type: 'message' as const,
+              sourceId: 'chat',
+              text: (question ?? '').slice(0, 200),
+              timestamp: new Date().toISOString(),
+            }
+            const { entities } = extractEntitiesFromText(question ?? '', source)
+            if (entities.length > 0) {
+              const store = await loadKnowledgeStore()
+              for (const e of entities) {
+                if (e.confidence >= 0.7) {
+                  upsertEntity(store, e)
+                }
+              }
+              rebuildIndexes(store)
+              await saveKnowledgeStore(store)
+              console.log('[Knowledge] Auto-extracted entities:', entities.map(e => `${e.category}:${e.name}`).join(', '))
+            }
+          } catch (err) {
+            console.error('[Knowledge] Auto-extraction failed:', err)
+          }
+        })()
+
         return { answer: trimmed, sources }
       } catch (e) {
         console.error('[Gemini] Error:', e)
@@ -3253,7 +4261,7 @@ ${contextText}
           const createdMs = c.createdAt ? Date.parse(c.createdAt) : NaN
           if (lockedMs != null && Number.isFinite(createdMs) && createdMs > lockedMs) continue
           const text = (c.body ?? '').trim()
-          if (text.length < 40) continue
+          if (text.length < 10) continue  // Include short casual comments
           const lower = text.toLowerCase()
           const overlap = queryTokens.reduce((acc, t) => acc + (lower.includes(t) ? 1 : 0), 0)
           const score = overlap * 8 + Math.min(8, text.length / 140) + Math.max(0, c.score ?? 0) * 0.02
@@ -3269,7 +4277,7 @@ ${contextText}
           const createdMs = p.createdAt ? Date.parse(p.createdAt) : NaN
           if (lockedMs != null && Number.isFinite(createdMs) && createdMs > lockedMs) continue
           const text = `${p.title ?? ''}\n${p.body ?? ''}`.trim()
-          if (text.length < 40) continue
+          if (text.length < 10) continue  // Include short casual posts
           const lower = text.toLowerCase()
           const overlap = queryTokens.reduce((acc, t) => acc + (lower.includes(t) ? 1 : 0), 0)
           const score = overlap * 8 + Math.min(8, text.length / 140) + Math.max(0, p.score ?? 0) * 0.02
@@ -3288,10 +4296,13 @@ ${contextText}
         .slice(0, 10)
         .map((c) => c.text)
 
-      if (sampleContext.length === 0 && voiceProfile) {
-        for (const ex of (voiceProfile.representativeExamples ?? []).slice(0, 8)) {
-          sampleContext.push(ex)
-        }
+      // ALWAYS include voice profile examples (not just fallback)
+      // These are critical for matching the user's actual writing style
+      if (voiceProfile) {
+        const repExamples = (voiceProfile.representativeExamples ?? []).slice(0, 5)
+        const highExamples = (voiceProfile.highEngagementExamples ?? []).slice(0, 3)
+        // Prepend voice profile examples so they're always included
+        sampleContext.unshift(...repExamples, ...highExamples)
       }
 
       const identitySummary = identityProfile

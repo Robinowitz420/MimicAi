@@ -12,6 +12,7 @@ type Props = {
 
 export default function QueryResponse({ question, answer, citations, eraLockedIso }: Props) {
   const [view, setView] = useState<'answer' | 'timeline'>('answer')
+
   const stats = useMemo(() => {
     const high = citations.filter((c) => (c.score ?? 0) > 5).length
     const communities = new Set(citations.map((c) => c.subreddit ?? 'unknown')).size

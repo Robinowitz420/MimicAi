@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "MimicAI WhatsApp Exporter",
+  "version": "1.0.0",
+  "description": "Extract WhatsApp messages for DigitalTwin AI training",
+  "permissions": ["scripting", "activeTab", "downloads", "storage"],
+  "host_permissions": ["https://web.whatsapp.com/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["inject.js"],
+      "matches": ["https://web.whatsapp.com/*"]
+    }
+  ]
+}

@@ -17,7 +17,7 @@ import type { SmsChunk } from './processor.js'
 import { formatChunkForLLM } from './processor.js'
 
 const OLLAMA_HOST = 'http://localhost:11434'
-const DEFAULT_MODEL = 'llama3.2' // or 'mistral', 'llama3', etc.
+const DEFAULT_MODEL = 'granite3.2:8b' // IBM Granite 3.2 8B for summarization
 
 /**
  * Knowledge Delta - tracks what user disclosed to a contact

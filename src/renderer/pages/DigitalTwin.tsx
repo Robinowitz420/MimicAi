@@ -29,6 +29,20 @@ export default function DigitalTwin() {
   const [queryError, setQueryError] = useState<string | null>(null)
   const [queryMessages, setQueryMessages] = useState<ChatMessage[]>([])
 
+  const [querySourceLocks, setQuerySourceLocks] = useState<{
+    includeReddit?: boolean
+    includeSms?: boolean
+    includeGmail?: boolean
+    includeInstagram?: boolean
+    includeFacebook?: boolean
+  }>({
+    includeReddit: true,
+    includeSms: true,
+    includeGmail: true,
+    includeInstagram: true,
+    includeFacebook: true,
+  })
+
   const [cloneInput, setCloneInput] = useState('')
   const [cloneBusy, setCloneBusy] = useState(false)
   const [cloneError, setCloneError] = useState<string | null>(null)
@@ -88,6 +102,7 @@ export default function DigitalTwin() {
       const result = await window.digitalTwin.askGemini({
         question,
         cutoffDateIso: lockedDateIso ?? undefined,
+        sourceLocks: querySourceLocks,
       })
       setQueryMessages((prev) => [
         ...prev,
@@ -162,6 +177,53 @@ export default function DigitalTwin() {
             <h2 className="text-base font-semibold text-white">Query Chat</h2>
             <div className="rounded bg-indigo-500/20 px-2 py-1 text-[11px] text-indigo-100">Chat + memory</div>
           </div>
+
+          <div className="mb-3 rounded-lg border border-white/10 bg-black/20 p-3">
+            <div className="text-xs font-medium text-white/60">Sources</div>
+            <div className="mt-2 flex flex-wrap gap-3 text-sm text-white/80">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={querySourceLocks.includeReddit !== false}
+                  onChange={(e) => setQuerySourceLocks((prev) => ({ ...prev, includeReddit: e.target.checked }))}
+                />
+                Reddit
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={querySourceLocks.includeSms !== false}
+                  onChange={(e) => setQuerySourceLocks((prev) => ({ ...prev, includeSms: e.target.checked }))}
+                />
+                SMS
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={querySourceLocks.includeGmail !== false}
+                  onChange={(e) => setQuerySourceLocks((prev) => ({ ...prev, includeGmail: e.target.checked }))}
+                />
+                Gmail
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={querySourceLocks.includeInstagram !== false}
+                  onChange={(e) => setQuerySourceLocks((prev) => ({ ...prev, includeInstagram: e.target.checked }))}
+                />
+                Instagram
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={querySourceLocks.includeFacebook !== false}
+                  onChange={(e) => setQuerySourceLocks((prev) => ({ ...prev, includeFacebook: e.target.checked }))}
+                />
+                Facebook
+              </label>
+            </div>
+          </div>
+
           <div className="h-[52vh] overflow-auto rounded-lg border border-white/10 bg-black/20 p-3">
             <div className="space-y-3">
               {queryMessages.map((m, idx) => (
