@@ -12,7 +12,7 @@ export type AppSettings = {
   anthropicApiKey?: string
   ollamaEndpoint?: string
   ollamaModel?: string
-  preferredProvider?: 'claude' | 'gemini' // For writing only. Ollama is always used for analysis.
+  preferredProvider?: 'claude' | 'gemini' | 'granite' // For writing only. Granite preferred for free usage.
 }
 
 const SETTINGS_FILE = 'mimicai-settings.json'
@@ -77,7 +77,7 @@ export async function loadSettings(): Promise<AppSettings> {
       cachedSettings = {
         ollamaEndpoint: 'http://localhost:11434',
         ollamaModel: 'granite3.2:8b',
-        preferredProvider: 'gemini', // Default to Gemini for writing (Ollama always used for analysis)
+        preferredProvider: 'granite', // Default to Granite for free usage (Ollama always used for analysis)
       }
       return cachedSettings
     }
@@ -97,7 +97,7 @@ export async function loadSettings(): Promise<AppSettings> {
     cachedSettings = {
       ollamaEndpoint: 'http://localhost:11434',
       ollamaModel: 'granite3.2:8b',
-      preferredProvider: 'gemini',
+      preferredProvider: 'granite',
     }
     return cachedSettings
   }
@@ -134,7 +134,7 @@ export async function getOllamaConfig(): Promise<{ endpoint: string; model: stri
   }
 }
 
-export async function getPreferredProvider(): Promise<'claude' | 'gemini'> {
+export async function getPreferredProvider(): Promise<'claude' | 'gemini' | 'granite'> {
   const settings = await loadSettings()
-  return settings.preferredProvider || 'gemini'
+  return settings.preferredProvider || 'granite'
 }

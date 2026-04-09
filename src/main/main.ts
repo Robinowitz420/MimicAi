@@ -2165,9 +2165,18 @@ function registerIpcHandlers() {
         // Check preferred provider for writing
         const preferredProvider = await getPreferredProvider()
         const useClaude = preferredProvider === 'claude'
+        const useGranite = preferredProvider === 'granite'
         
-        // For Gemini, check health. For Claude, check availability.
-        if (useClaude) {
+        // For Granite/Ollama, check availability. For Claude, check availability. For Gemini, check health.
+        if (useGranite) {
+          // Check if local GGUF model exists
+          const { createGGUFRunner } = await import('./ai/ggufRunner.js')
+          try {
+            await createGGUFRunner('D:\\granite-3.0-8b-instruct-Q4_K_M.gguf')
+          } catch (error) {
+            throw new Error('Granite is selected but model file not found at: D:\\granite-3.0-8b-instruct-Q4_K_M.gguf')
+          }
+        } else if (useClaude) {
           const claudeAvailable = await isClaudeAvailable()
           if (!claudeAvailable) {
             throw new Error('Claude is selected but API key is not configured. Add your Anthropic API key in Settings.')
@@ -2315,7 +2324,28 @@ function registerIpcHandlers() {
         let streamedText: string
         let usedModel: string
 
-        if (useClaude) {
+        if (useGranite) {
+          // Use Granite via local GGUF file for writing
+          // Use longer timeout for local model (5 minutes for loading + generation)
+          const graniteTimeoutMs = 300_000
+          const { createGGUFRunner } = await import('./ai/ggufRunner.js')
+          const runner = await createGGUFRunner('D:\\granite-3.0-8b-instruct-Q4_K_M.gguf')
+          
+          const graniteResult = await withTimeout(
+            (async () => {
+              let text = ''
+              await runner.generateText(prompt, (chunk: string) => {
+                text += chunk
+                sendChunk({ chunk, text })
+              })
+              return text
+            })(),
+            graniteTimeoutMs,
+            'Granite GGUF write stream',
+          )
+          streamedText = graniteResult
+          usedModel = 'granite-3.0-8b-instruct (local)'
+        } else if (useClaude) {
           // Use Claude for writing
           const claudeResult = await withTimeout(
             (async () => {
@@ -3616,16 +3646,30 @@ Provide:
         // If a Time Machine cutoff is provided, apply it here.
 
         if (isWriteLikeMe) {
-          // Use full personal context summary instead of sparse voice examples
-          const { generatePersonalContextSummary } = await import('./ai/insightsGenerator.js')
-          const personalContext = await generatePersonalContextSummary()
+          // Load raw message examples instead of Granite summary (Perplexity's recommendation)
+          const { getUserMessagesByContact } = await import('./ai/messageRetriever.js')
+          
+          // Get user's recent messages (general style examples)
+          const timeline = await (await import('./identityStore.js')).loadIdentityTimeline()
+          if (!timeline) return []
+          
+          const userMessages = timeline.events
+            .filter(e => (e.metadata as any)?.isUserMessage === true)
+            .filter(e => e.text && e.text.length > 10)
+            .slice(0, 30)
+            .map(e => e.text ?? '')
+          
+          const contextText = userMessages.length > 0
+            ? `RAW MESSAGE EXAMPLES (your actual writing):\n${userMessages.map((m, i) => `[${i + 1}] ${m}`).join('\n\n')}`
+            : 'No message examples available yet.'
+          
           return [{
             kind: 'comment' as const,
-            id: 'personal-context',
+            id: 'raw-messages',
             subreddit: null,
             createdAt: null,
             permalink: null,
-            snippet: personalContext,
+            snippet: contextText,
           }]
         }
 
@@ -4115,45 +4159,69 @@ ${question}`
       }))
 
       const prompt = isWriteLikeMe
-        ? `You are an AI writing assistant.
-Your job is to write in the user's voice.
-You will be given a comprehensive personal context summary synthesized from ALL of their imported data (SMS, Instagram, Discord, etc.) plus their writing style analysis.
+        ? `You are an AI writing assistant that mimics the user's authentic voice.
 
-COMPREHENSIVE PERSONAL CONTEXT (synthesized from ALL imported messages):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📝 RAW EXAMPLES OF THE USER'S ACTUAL WRITING (MOST IMPORTANT - STUDY THESE)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
 ${contextText}
 
-WRITING STYLE ANALYSIS:
-- Average comment length: ${voiceProfile?.avgLength != null ? Math.round(voiceProfile.avgLength) : 'unknown'} words
-- Median comment length: ${voiceProfile?.medianLength != null ? Math.round(voiceProfile.medianLength) : 'unknown'} words
-- Vocabulary level: ${voiceProfile?.vocabularyLevel ?? 'unknown'}
-- Tone scores (0-1): casual ${voiceProfile?.toneScores?.casual?.toFixed?.(2) ?? 'n/a'}, formal ${voiceProfile?.toneScores?.formal?.toFixed?.(2) ?? 'n/a'}, humorous ${voiceProfile?.toneScores?.humorous?.toFixed?.(2) ?? 'n/a'}, serious ${voiceProfile?.toneScores?.serious?.toFixed?.(2) ?? 'n/a'}
-- Punctuation habits: exclamations/comment ${voiceProfile?.punctuationStyle?.exclamationsPerComment?.toFixed?.(2) ?? 'n/a'}, ellipses/comment ${voiceProfile?.punctuationStyle?.ellipsesPerComment?.toFixed?.(2) ?? 'n/a'}
+${(voiceProfile?.representativeExamples ?? []).length > 0 ? `
+ADDITIONAL VOICE EXAMPLES:
+${(voiceProfile?.representativeExamples ?? []).slice(0, 5).map((ex, i) => `[${i + 1}] ${ex}`).join('\n\n')}
+` : ''}
 
-SIGNATURE PATTERNS (use these in your writing):
-Common phrases: ${(voiceProfile?.commonPhrases ?? []).slice(0, 15).map((p) => `"${p.phrase}"`).join(', ')}
-Signature words: ${(voiceProfile?.signatureWords ?? []).slice(0, 20).map((w) => w.word).join(', ')}
-How they start messages: ${(voiceProfile?.starterPhrases ?? []).slice(0, 8).map((p) => `"${p.phrase}"`).join(', ')}
-How they end messages: ${(voiceProfile?.closingPhrases ?? []).slice(0, 8).map((p) => `"${p.phrase}"`).join(', ')}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+🎯 SIGNATURE PATTERNS (use these naturally)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-REPRESENTATIVE EXAMPLES OF THEIR WRITING:
-${(voiceProfile?.representativeExamples ?? []).slice(0, 5).map((ex, i) => `Example ${i + 1}: ${ex}`).join('\n\n')}
+Common phrases: ${(voiceProfile?.commonPhrases ?? []).slice(0, 10).map((p) => `"${p.phrase}"`).join(', ') || 'N/A'}
+Signature words: ${(voiceProfile?.signatureWords ?? []).slice(0, 15).map((w) => w.word).join(', ') || 'N/A'}
+Message starters: ${(voiceProfile?.starterPhrases ?? []).slice(0, 5).map((p) => `"${p.phrase}"`).join(', ') || 'N/A'}
+Message closers: ${(voiceProfile?.closingPhrases ?? []).slice(0, 5).map((p) => `"${p.phrase}"`).join(', ') || 'N/A'}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📊 STYLE GUIDELINES (secondary - examples above are primary)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Typical length: ~${voiceProfile?.avgLength != null ? Math.round(voiceProfile.avgLength) : '50'} words
+Tone: ${(voiceProfile?.toneScores?.casual ?? 0) > 0.5 ? 'casual' : (voiceProfile?.toneScores?.formal ?? 0) > 0.5 ? 'formal' : 'balanced'}
+Vocabulary: ${voiceProfile?.vocabularyLevel ?? 'conversational'}
+
+${identityContextBlock ? `
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+🧠 PERSONAL CONTEXT
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 ${identityContextBlock}
+` : ''}
+${styleLine ? `
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+⚙️ PERSONALITY ADJUSTMENTS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-PERSONALITY ADJUSTMENTS FOR THIS RESPONSE:
-${styleLine ? styleLine : '(none)'}
+${styleLine}
+` : ''}
 
-TASK:
-Write a response about: ${question}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+✍️ YOUR TASK
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-RULES:
-- Execute the request directly and output only the requested content.
-- Do not comment on the request itself. No preface, pep talk, critique, or "my take" framing.
-- Start immediately with the answer body.
-- Use the comprehensive personal context to include specific names, places, topics, and patterns that appear in their life.
-- Match their authentic voice, style, and tone.
+${question}
 
-Write in their authentic voice, adjusted for the personality settings above.`
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+⚡ CRITICAL INSTRUCTIONS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. STUDY THE RAW EXAMPLES ABOVE - They are your PRIMARY guide
+2. Match the EXACT tone, length, and phrasing patterns you see in those examples
+3. Use their signature phrases and words NATURALLY (don't force them)
+4. Write ONLY the requested content - no meta-commentary, no preface
+5. Start writing IMMEDIATELY - no "Here's..." or "Sure, I'll..."
+6. Be AUTHENTIC - write as they would, not as a formal assistant
+
+Now write in their voice:`
         : `${buildQueryChatPrompt(
             question ?? '',
             voiceProfile,

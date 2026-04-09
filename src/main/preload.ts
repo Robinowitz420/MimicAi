@@ -115,13 +115,13 @@ export type DigitalTwinApi = {
     anthropicApiKeyPresent?: boolean
     ollamaEndpoint?: string
     ollamaModel?: string
-    preferredProvider?: 'claude' | 'gemini' // For writing only. Ollama is always used for analysis.
+    preferredProvider?: 'claude' | 'gemini' | 'granite' // For writing only. Granite preferred for free usage.
   }>
   settingsSave: (input: {
     anthropicApiKey?: string
     ollamaEndpoint?: string
     ollamaModel?: string
-    preferredProvider?: 'claude' | 'gemini' // For writing only. Ollama is always used for analysis.
+    preferredProvider?: 'claude' | 'gemini' | 'granite' // For writing only. Granite preferred for free usage.
   }) => Promise<boolean>
   settingsTestAnthropic: (input: { apiKey: string }) => Promise<{ ok: boolean; message: string }>
   settingsTestOllama: (input: { endpoint: string }) => Promise<{ ok: boolean; message: string; models?: string[] }>

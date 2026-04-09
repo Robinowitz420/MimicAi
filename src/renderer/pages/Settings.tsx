@@ -4,7 +4,7 @@ type SettingsState = {
   anthropicApiKey: string
   ollamaEndpoint: string
   ollamaModel: string
-  preferredProvider: 'claude' | 'gemini' // For writing only. Ollama is always used for analysis.
+  preferredProvider: 'claude' | 'gemini' | 'granite' // For writing only. Granite preferred for free usage.
 }
 
 export default function SettingsPage() {
@@ -12,7 +12,7 @@ export default function SettingsPage() {
     anthropicApiKey: '',
     ollamaEndpoint: 'http://localhost:11434',
     ollamaModel: 'granite3.2:8b',
-    preferredProvider: 'gemini',
+    preferredProvider: 'granite',
   })
 
   const [busy, setBusy] = useState(false)
@@ -35,7 +35,7 @@ export default function SettingsPage() {
           anthropicApiKey: '',
           ollamaEndpoint: loaded.ollamaEndpoint ?? 'http://localhost:11434',
           ollamaModel: loaded.ollamaModel ?? 'granite3.2:8b',
-          preferredProvider: loaded.preferredProvider ?? 'gemini',
+          preferredProvider: loaded.preferredProvider ?? 'granite',
         })
         setAnthropicKeyPresent(Boolean(loaded.anthropicApiKeyPresent))
       } catch (e) {
@@ -195,10 +195,21 @@ export default function SettingsPage() {
           <div className="rounded-xl border border-white/10 bg-black/20 p-4">
             <div className="text-sm font-semibold text-white/90">Preferred Provider</div>
             <div className="mt-2 text-xs text-white/60">
-              If Claude is selected but no key is configured, the app will fall back to Gemini.
+              Granite (free, local) is recommended. Claude/Gemini require API keys.
             </div>
 
             <div className="mt-3 flex items-center gap-2">
+              <button
+                className={`rounded px-3 py-2 text-sm transition-colors ${
+                  state.preferredProvider === 'granite'
+                    ? 'bg-indigo-600/90 text-white'
+                    : 'bg-white/10 text-white hover:bg-white/15'
+                }`}
+                onClick={() => setState((s) => ({ ...s, preferredProvider: 'granite' }))}
+                disabled={busy}
+              >
+                Granite (free)
+              </button>
               <button
                 className={`rounded px-3 py-2 text-sm transition-colors ${
                   state.preferredProvider === 'gemini'
